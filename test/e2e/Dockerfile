@@ -1,6 +1,6 @@
 # Keep the tag in sync with @playwright/test in package.json — the image
 # pre-installs browsers for exactly that version, so no `playwright install`.
-FROM mcr.microsoft.com/playwright:v1.61.1-noble
+FROM mcr.microsoft.com/playwright:v1.65.2-noble
 WORKDIR /e2e
 COPY package.json ./
 RUN npm install --no-audit --no-fund
