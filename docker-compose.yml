@@ -137,7 +137,7 @@ services:
   # requests it (marker file) or its static config changes — the portal
   # itself never gets the docker socket. See scripts/traefik-ops-watch.sh.
   traefik-ops:
-    image: docker:27-cli
+    image: docker:28-cli
     container_name: unifi-captive-portal-traefik-ops
     restart: unless-stopped
     profiles: ["traefik"]
