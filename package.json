@@ -68,7 +68,7 @@
     "eslint-config-next": "^16.2.9",
     "postcss": "^8.5.16",
     "prisma": "^7.10.1",
-    "semantic-release": "^25.0.5",
+    "semantic-release": "^26.0.1",
     "tailwindcss": "^4.3.2",
     "typescript": "^7.0.2"
   },
