@@ -2,14 +2,15 @@ import { NextRequest, NextResponse } from "next/server";
 import { requireAdmin } from "@/lib/adminGuard";
 import { audit } from "@/lib/audit";
 import { eraseDataSubject } from "@/lib/dataSubject";
+import { TOMBSTONE } from "@/lib/auditRedact";
 
 export const runtime = "nodejs";
 
 /**
  * Right-to-erasure (GDPR Art. 17): block every device MAC the subject used
  * (disconnect + refuse reconnection, recorded as blocked on a GDPR request),
- * delete all their registration rows, and pseudonymise their identifier in the
- * audit log. Full-admin only; audited. UniFi's own MAC/session/DPI history is
+ * delete their registrations, sponsor requests and email-log rows, and
+ * pseudonymise their identifiers in the audit log. Full-admin only; audited. UniFi's own MAC/session/DPI history is
  * out of this app's reach, so the response flags the manual controller-side scrub.
  */
 export async function POST(req: NextRequest, { params }: { params: Promise<{ phone: string }> }) {
@@ -24,9 +25,12 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ pho
     actorType: "admin",
     actor: session.sub,
     action: "guest.erase",
-    target: phone,
+    // Not the phone: this row would keep what was just erased.
+    target: TOMBSTONE,
     detail: {
       deleted: result.deleted,
+      sponsorRequestsDeleted: result.sponsorRequestsDeleted,
+      emailLogsDeleted: result.emailLogsDeleted,
       auditPseudonymised: result.auditPseudonymised,
       blocked: result.blocked,
       unifiFailed: result.unifiFailed,

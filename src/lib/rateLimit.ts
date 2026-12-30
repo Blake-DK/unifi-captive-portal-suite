@@ -1,4 +1,5 @@
 import type { NextRequest } from "next/server";
+import { clientAddress } from "./clientAddress";
 
 /**
  * Fixed-window in-memory rate limiter. Sufficient here because the app runs
@@ -50,9 +51,5 @@ export function recordAttempt(key: string, windowMs: number): void {
 }
 
 export function clientIp(req: NextRequest): string | undefined {
-  return (
-    req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() ||
-    req.headers.get("x-real-ip") ||
-    undefined
-  );
+  return clientAddress(req.headers);
 }

@@ -277,8 +277,9 @@ close that gap:
   docker compose stop portal && ./install.sh restore && docker compose start portal
   ```
 
-  It resets the schema and applies the dump with `ON_ERROR_STOP`, so a bad
-  restore aborts loudly instead of leaving a half-applied DB.
+  It checks the dump, saves the current database to `pre-restore-*.sql.gz` next
+  to the backups, then restores in one transaction: if anything fails, the
+  database stays as it was. Rotation doesn't remove `pre-restore-*` files.
 - **Container health**: the `portal` service has a Docker healthcheck hitting `/api/health`, so `docker ps` shows `healthy`/`unhealthy`. (Plain Compose does not auto-restart an *unhealthy* container, pair with your host monitoring, or an autoheal sidecar, if you want automatic restarts on hang.)
 
 - **Updates**: pull the newest image and restart — `docker compose pull && docker compose up -d` — or run `./install.sh update` for a health-checked deploy (pull, restart, verify DB migrations, prune old images). For unattended updates, add a cron line (`MAILTO` must be a crontab **variable line**, not part of the command, for cron to mail the job's output):

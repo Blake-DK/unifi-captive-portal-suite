@@ -93,6 +93,7 @@ RUN --mount=type=secret,id=update_check_token,required=false \
       && chown node:node /app/.update-check-token.enc; \
     fi
 
+COPY --chown=node:node scripts/peer-address.cjs ./peer-address.cjs
 COPY entrypoint.sh /entrypoint.sh
 RUN chmod +x /entrypoint.sh && mkdir -p /app/traefik && chown node:node /app /app/traefik
 

@@ -2,6 +2,7 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import {
   chainHashOf,
+  firstBreakId,
   initialChainWalk,
   stableStringify,
   walkChain,
@@ -47,7 +48,7 @@ describe("stableStringify", () => {
 describe("walkChain", () => {
   it("verifies an intact chain, trusting the anchor", () => {
     const s = walkChain(initialChainWalk(), chain(5));
-    assert.equal(s.firstBreakId, null);
+    assert.equal(firstBreakId(s), null);
     assert.equal(s.checked, 4); // the anchor itself is not recomputable
     assert.equal(s.unverifiable, 1);
   });
@@ -56,14 +57,14 @@ describe("walkChain", () => {
     const rows = chain(5);
     rows[2].actor = "attacker"; // stored hash no longer matches the content
     const s = walkChain(initialChainWalk(), rows);
-    assert.equal(s.firstBreakId, rows[2].id);
+    assert.equal(firstBreakId(s), rows[2].id);
   });
 
   it("flags a deleted row", () => {
     const rows = chain(5);
     rows.splice(2, 1); // row 3 now chains from a hash the walk never saw
     const s = walkChain(initialChainWalk(), rows);
-    assert.equal(s.firstBreakId, 4);
+    assert.equal(firstBreakId(s), 4);
   });
 
   it("treats pre-feature rows as unverifiable, not tampered", () => {
@@ -72,7 +73,7 @@ describe("walkChain", () => {
       { ...row(101), id: 2, chainHash: null },
     ];
     const s = walkChain(initialChainWalk(), [...legacy, ...chain(3, 3)]);
-    assert.equal(s.firstBreakId, null);
+    assert.equal(firstBreakId(s), null);
     assert.equal(s.unverifiable, 3); // two legacy + the anchor
     assert.equal(s.checked, 2);
   });
@@ -81,7 +82,7 @@ describe("walkChain", () => {
     const rows = chain(3);
     rows.push({ ...row(9), id: 99, chainHash: null });
     const s = walkChain(initialChainWalk(), rows);
-    assert.equal(s.firstBreakId, 99);
+    assert.equal(firstBreakId(s), 99);
   });
 
   it("folds across pages exactly like one pass", () => {
@@ -96,5 +97,44 @@ describe("walkChain", () => {
   it("hash depends on the predecessor", () => {
     const r = row(1);
     assert.notEqual(chainHashOf(null, r), chainHashOf("aaaa", r));
+  });
+
+  describe("redactions", () => {
+    /** Rows 1..5, row 3 redacted, and a record vouching for it appended. */
+    function redacted() {
+      const rows = chain(5);
+      rows[2].actor = "erased";
+      const record = row(50, {
+        actorType: "system",
+        action: "audit.redact",
+        detail: { rows: { 3: chainHashOf(rows[1].chainHash, rows[2]) } },
+      });
+      rows.push({ ...record, id: 6, chainHash: chainHashOf(rows[4].chainHash, record) });
+      return rows;
+    }
+
+    it("accepts an edit a redaction record vouches for", () => {
+      const s = walkChain(initialChainWalk(), redacted());
+      assert.equal(firstBreakId(s), null);
+      assert.equal(s.redacted, 1);
+    });
+
+    it("still flags any other edit to the redacted row", () => {
+      const rows = redacted();
+      rows[2].action = "something.else";
+      assert.equal(firstBreakId(walkChain(initialChainWalk(), rows)), 3);
+    });
+
+    it("still flags other rows, and a doctored record vouches for nothing", () => {
+      const other = redacted();
+      other[3].outcome = "denied";
+      assert.equal(firstBreakId(walkChain(initialChainWalk(), other)), 4);
+
+      const doctored = redacted();
+      doctored[3].outcome = "denied";
+      const rows = (doctored[5].detail as { rows: Record<string, string> }).rows;
+      rows["4"] = chainHashOf(doctored[2].chainHash, doctored[3]);
+      assert.equal(firstBreakId(walkChain(initialChainWalk(), doctored)), 3);
+    });
   });
 });

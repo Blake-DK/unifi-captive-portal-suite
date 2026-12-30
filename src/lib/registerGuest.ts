@@ -10,6 +10,8 @@ import { planFor, resolveLocationForRegistration } from "./locations";
 import { eventOverride, getActiveEvent } from "./events";
 import { getMailSettings, isEmailVerificationActive, sendVerificationEmail } from "./mailer";
 import { getSystemSettings } from "./settings";
+import { getSettingsRow } from "./settingsRow";
+import { deviceIsAtIp, NAME_MISMATCH_MESSAGE, DEVICE_HELD_MESSAGE, heldByAnotherGuest, phoneHasOtherName } from "./guestIdentity";
 import type { GuestRegistration } from "@prisma/client";
 
 /**
@@ -95,12 +97,18 @@ export async function registerGuest(
     }
   }
 
+  // Sponsored access is enforced here, not just in the form: anyone can POST
+  // to the authorize route directly. A voucher is itself an authorization.
+  const sponsored = opts.minutesOverride !== undefined;
+  if (!sponsored && !voucher && (await getSettingsRow())?.sponsorRequired) {
+    throw new RegistrationError("Access needs a sponsor's approval or a voucher", 403);
+  }
+
   // Email verification: unverified guests get a short provisional window
   // (initial on first registration, grace on later ones) and an emailed
   // confirmation link that upgrades them to the full duration. A sponsor
   // grant (minutesOverride) pre-clears verification like a voucher does.
   const mail = await getMailSettings();
-  const sponsored = opts.minutesOverride !== undefined;
   const verifyActive = isEmailVerificationActive(mail) && !voucher && !sponsored;
   const email = data.email?.trim().toLowerCase() || null;
   let verifyPending = false;
@@ -134,10 +142,23 @@ export async function registerGuest(
   const upKbps   = voucher?.upKbps   ?? plan.upKbps;
   const quotaMB  = voucher?.quotaMB  ?? plan.quotaMB;
 
+  // Taking a device over from another guest needs proof that the requester is
+  // actually on it: the MAC in the request is just a claim, and MACs are
+  // visible over the air. Asked before the transaction (controller call).
+  const mayTakeOver =
+    (await heldByAnotherGuest(prisma, mac, phone)) && (await deviceIsAtIp(mac, ctx.ipAddress));
+
   const created: GuestRegistration = await prisma.$transaction(async (tx) => {
       // Serialize with /api/portal/devices adds for this phone so the cap
       // check + insert is atomic.
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${phone}))`;
+
+      // Phone + last name is the guest login, and a successful registration
+      // signs the browser in as this phone. So an existing account's phone
+      // can only be reused by someone who also knows its last name.
+      if (await phoneHasOtherName(tx, phone, data.lastName)) {
+        throw new RegistrationError(NAME_MISMATCH_MESSAGE, 409);
+      }
 
       const rows = await tx.guestRegistration.findMany({
         where: { phone, revokedAt: null },
@@ -153,9 +174,15 @@ export async function registerGuest(
         );
       }
 
-      // The registrant physically holds this device, so any earlier claim on
-      // the MAC by a different phone is stale — transfer ownership rather
-      // than leaving two phones able to list/revoke the same device.
+      // Re-checked inside the transaction: someone may have registered the
+      // device since we asked the controller.
+      if (!mayTakeOver && (await heldByAnotherGuest(tx, mac, phone))) {
+        throw new RegistrationError(DEVICE_HELD_MESSAGE, 409);
+      }
+
+      // The registrant holds this device (checked above) or the earlier claim
+      // has expired — transfer ownership rather than leaving two phones able
+      // to list/revoke the same device.
       await tx.guestRegistration.updateMany({
         where: { macAddress: mac, phone: { not: phone }, revokedAt: null },
         data: { revokedAt: new Date() },

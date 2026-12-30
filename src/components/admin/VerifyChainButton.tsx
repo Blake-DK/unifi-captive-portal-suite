@@ -25,9 +25,10 @@ export function VerifyChainButton() {
         d.ok
           ? `Chain intact: ${d.checked} row${d.checked !== 1 ? "s" : ""} verified` +
               (d.unverifiable > 0 ? `, ${d.unverifiable} older row${d.unverifiable !== 1 ? "s" : ""} predate the chain` : "") +
+              (d.redacted > 0 ? `, ${d.redacted} redacted for a guest erasure` : "") +
               "."
           : `CHAIN BROKEN at row ${d.firstBreakId} — a stored entry was altered or removed. ` +
-              `${d.checked} row(s) before it verified.`,
+              `${d.checked} other row(s) verified.`,
       );
     } catch {
       setBad(true);

@@ -48,6 +48,7 @@ export async function POST(req: NextRequest) {
       await addDeviceForPhone(phoneDigits, mac, {
         userAgent: req.headers.get("user-agent") ?? undefined,
         ipAddress: clientIp(req),
+        selfService: true,
       });
       deviceAdded = true;
       audit(req, {

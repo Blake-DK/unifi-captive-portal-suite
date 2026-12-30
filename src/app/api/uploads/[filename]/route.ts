@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { readFile } from "fs/promises";
-import { join } from "path";
 import { existsSync } from "fs";
+import { uploadPath } from "@/lib/uploadPath";
 
 export const dynamic = "force-dynamic";
 
@@ -10,9 +10,9 @@ export async function GET(
   { params }: { params: Promise<{ filename: string }> }
 ) {
   const { filename } = await params;
-  const path = join(process.cwd(), "public", "uploads", filename);
+  const path = uploadPath(filename);
 
-  if (!existsSync(path)) {
+  if (!path || !existsSync(path)) {
     return new NextResponse("Not Found", { status: 404 });
   }
 
