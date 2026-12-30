@@ -1,5 +1,9 @@
 export async function register() {
   if (process.env.NEXT_RUNTIME !== "nodejs") return;
+  // Which proxy headers to believe depends on the proxy mode; know it before
+  // the first request.
+  const { refreshProxyMode } = await import("./lib/clientAddress");
+  await refreshProxyMode();
   // Encrypt any pre-existing plaintext secrets once (idempotent).
   const { encryptExistingSecrets } = await import("./lib/encryptExistingSecrets");
   void encryptExistingSecrets();

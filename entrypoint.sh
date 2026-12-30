@@ -9,4 +9,5 @@ node_modules/.bin/prisma migrate deploy
 echo "Starting Next.js..."
 # Standalone server (next.config.mjs output: "standalone"); binds
 # PORT/HOSTNAME from the Dockerfile env instead of `next start -p 80`.
-exec node server.js
+# peer-address.cjs supplies the real client address (see the file).
+exec node --require /app/peer-address.cjs server.js

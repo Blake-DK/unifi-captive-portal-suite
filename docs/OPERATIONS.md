@@ -72,6 +72,22 @@ authorize/registration (per-phone device cap + advisory lock), admin mutations
 (auth-gated + audited), proxy-resource changes (auth-gated + audited). If the portal is ever
 exposed beyond the LAN, add a proxy-level rate limit as the outer layer.
 
+### Client address behind a proxy
+
+Rate limits, the admin access list and the audit log use the address of the
+TCP connection. `X-Forwarded-For` is believed only from the bundled Traefik
+(same Docker network) and from `TRUSTED_PROXIES` in `.env`. Running your own
+proxy? Set `TRUSTED_PROXIES` to its address. With the proxy mode set to
+"external" and nothing listed, the header is still believed so existing installs
+keep working, but a client that can reach the portal directly can forge it; the
+portal logs a warning until you set it.
+
+Upgrading with your own proxy while the proxy mode is "none"? Set
+`TRUSTED_PROXIES` (or the mode) **before** updating: otherwise every client
+counts as the proxy, which shares the rate limits and can lock you out of an
+admin access list. The "same Docker network" rule assumes the bridge networks in
+`docker-compose.yml`; don't put the portal on a host or macvlan network.
+
 ## CI
 
 Two GitHub Actions run the pipeline (no external secrets):

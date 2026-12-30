@@ -2,6 +2,7 @@ import type { NextRequest } from "next/server";
 import { prisma } from "./prisma";
 import { ipInCidr } from "./firewallPlan";
 import { clientIp } from "./rateLimit";
+import { clientAddress } from "./clientAddress";
 
 /**
  * Admin-surface isolation: when an admin hostname is configured, the admin
@@ -89,7 +90,7 @@ export async function checkAdminAccessFromHeaders(h: {
     if (host !== p.adminHost) return "wrong-host";
   }
   if (p.cidrs.length > 0) {
-    const ip = h.get("x-forwarded-for")?.split(",")[0]?.trim() || h.get("x-real-ip") || "";
+    const ip = clientAddress(h) ?? "";
     if (!ip || !p.cidrs.some((c) => ipInCidr(ip, c.includes("/") ? c : `${c}/32`))) {
       return "ip-not-allowed";
     }
