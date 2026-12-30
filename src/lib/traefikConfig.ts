@@ -64,10 +64,13 @@ export type TraefikDynamicConfig = {
   http: {
     routers: Record<string, Router>;
     services: Record<string, Service>;
-    middlewares: Record<string, Middleware>;
+    /** Absent when empty: Traefik rejects the WHOLE config over an empty map. */
+    middlewares?: Record<string, Middleware>;
     serversTransports?: Record<string, Record<string, unknown>>;
   };
 };
+
+type BuildConfig = { http: TraefikDynamicConfig["http"] & { middlewares: Record<string, Middleware> } };
 
 const CERT_RESOLVER = "cloudflare";
 const ADMIN_BLOCK_RULE = "(PathPrefix(`/admin`) || PathPrefix(`/api/admin`))";
@@ -100,7 +103,7 @@ export function slug(name: string): string {
 
 /** One host's routers: main (+ https redirect and admin-block when asked). */
 function hostRouters(
-  cfg: TraefikDynamicConfig,
+  cfg: BuildConfig,
   key: string,
   host: string,
   service: string,
@@ -146,7 +149,7 @@ function hostRouters(
 }
 
 export function buildDynamicConfig(input: BuildInput): TraefikDynamicConfig {
-  const cfg: TraefikDynamicConfig = {
+  const cfg: BuildConfig = {
     http: { routers: {}, services: {}, middlewares: {} },
   };
 
@@ -263,7 +266,9 @@ export function buildDynamicConfig(input: BuildInput): TraefikDynamicConfig {
     });
   }
 
-  return cfg;
+  // No HTTPS or guest hostname (an IP-only install) means no middlewares.
+  const { middlewares, ...http } = cfg.http;
+  return { http: Object.keys(middlewares).length > 0 ? cfg.http : http };
 }
 
 /**

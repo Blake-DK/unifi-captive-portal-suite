@@ -22,6 +22,12 @@ describe("buildDynamicConfig", () => {
     assert.equal(c.service, "portal");
   });
 
+  it("omits middlewares entirely on an IP-only install (Traefik rejects an empty map)", () => {
+    const cfg = buildDynamicConfig({ ...base, guestBaseUrl: "", adminBaseUrl: "" });
+    assert.equal("middlewares" in cfg.http, false);
+    assert.ok(!toYaml(cfg).includes("{}"));
+  });
+
   it("skips a bare-IP captive host (catch-all covers it) but routes hostname captive URLs", () => {
     assert.equal(buildDynamicConfig(base).http.routers["portal-captive"], undefined);
     const cfg = buildDynamicConfig({ ...base, portalBaseUrl: "https://wifi-login.example.com" });
@@ -36,7 +42,7 @@ describe("buildDynamicConfig", () => {
     assert.deepEqual(guest.entryPoints, ["websecure"]);
     const redirect = cfg.http.routers["portal-guest-http"];
     assert.deepEqual(redirect.middlewares, ["portal-redirect-https"]);
-    assert.ok(cfg.http.middlewares["portal-redirect-https"]);
+    assert.ok(cfg.http.middlewares?.["portal-redirect-https"]);
     // The catch-all must NOT redirect — bare-IP captive hits stay plain HTTP.
     assert.equal(cfg.http.routers["portal-catchall"].middlewares, undefined);
   });
@@ -48,7 +54,7 @@ describe("buildDynamicConfig", () => {
     assert.match(block.rule, /PathPrefix\(`\/api\/admin`\)/);
     assert.equal(block.priority, 100);
     assert.deepEqual(block.middlewares, ["portal-deny-all"]);
-    assert.ok(cfg.http.middlewares["portal-deny-all"]);
+    assert.ok(cfg.http.middlewares?.["portal-deny-all"]);
     assert.equal(cfg.http.routers["portal-admin-admin-block"], undefined, "admin host is not blocked");
   });
 
@@ -164,7 +170,7 @@ describe("buildDynamicConfig logdash", () => {
     assert.deepEqual(r.entryPoints, ["websecure"]);
     assert.deepEqual(r.tls, { certResolver: "cloudflare" });
     assert.deepEqual(r.middlewares, ["portal-logdash-auth"]);
-    assert.deepEqual(cfg.http.middlewares["portal-logdash-auth"], {
+    assert.deepEqual(cfg.http.middlewares?.["portal-logdash-auth"], {
       forwardAuth: { address: "http://portal:3000/api/logdash-auth" },
     });
     assert.deepEqual(cfg.http.services["portal-logdash"].loadBalancer.servers, [
@@ -174,7 +180,7 @@ describe("buildDynamicConfig logdash", () => {
     assert.deepEqual(cfg.http.routers["portal-logdash-http"].middlewares, [
       "portal-redirect-https",
     ]);
-    assert.ok(cfg.http.middlewares["portal-redirect-https"]);
+    assert.ok(cfg.http.middlewares?.["portal-redirect-https"]);
   });
 
   it("forwardAuth follows the admin upstream in a split", () => {
@@ -183,7 +189,7 @@ describe("buildDynamicConfig logdash", () => {
       adminServiceUrl: "http://portal-admin:3000",
       logdash,
     });
-    assert.deepEqual(cfg.http.middlewares["portal-logdash-auth"], {
+    assert.deepEqual(cfg.http.middlewares?.["portal-logdash-auth"], {
       forwardAuth: { address: "http://portal-admin:3000/api/logdash-auth" },
     });
   });
