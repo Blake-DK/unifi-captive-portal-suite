@@ -16,13 +16,23 @@ concurrency:
 
 jobs:
   build:
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, dmz]
+    timeout-minutes: 60
     permissions:
       contents: read
       packages: write # ghcr push
     steps:
       - name: Checkout
         uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      # The runner's instances share one home folder: keep the registry login
+      # in this job's own folder so parallel jobs don't overwrite or reuse it.
+      - name: Use a job-local Docker config
+        run: |
+          mkdir -p "$RUNNER_TEMP/docker-config"
+          echo "DOCKER_CONFIG=$RUNNER_TEMP/docker-config" >> "$GITHUB_ENV"
 
       - name: Log in to container registry
         uses: docker/login-action@v4
@@ -54,11 +64,11 @@ jobs:
             sleep 30
           done
 
+      # buildx pushes straight to the registry and its builder is removed with
+      # the job, so only old leftovers need clearing. The Docker daemon is shared
+      # with other repositories' jobs: never prune anything recent.
       - name: Runner disk cleanup
         if: always()
         run: |
-          docker images --format '{{.Repository}}:{{.Tag}}' \
-            | grep "^ghcr.io/blake-dk/unifi-captive-portal-suite:" \
-            | xargs -r docker rmi || true
-          docker image prune -f
-          docker builder prune -f --keep-storage 20GB
+          docker image prune --force --filter until=24h
+          docker builder prune --force --filter until=168h
