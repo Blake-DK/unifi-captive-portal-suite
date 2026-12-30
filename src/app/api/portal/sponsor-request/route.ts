@@ -15,6 +15,13 @@ import {
 } from "@/lib/sponsor";
 import { resolveLocationForRegistration } from "@/lib/locations";
 import { createMagicLinkToken } from "@/lib/guestAuth";
+import {
+  deviceIsAtIp,
+  DEVICE_HELD_MESSAGE,
+  heldByAnotherGuest,
+  NAME_MISMATCH_MESSAGE,
+  phoneHasOtherName,
+} from "@/lib/guestIdentity";
 import { getPortalConfig } from "@/lib/config";
 import type { Prisma } from "@prisma/client";
 
@@ -72,6 +79,16 @@ export async function POST(req: NextRequest) {
   );
   if (locationError) return NextResponse.json({ error: locationError }, { status: 400 });
 
+  // Same reason: the approval would fail on these.
+  const phone = onlyDigits(parsed.data.phone);
+  const requestIp = clientIp(req);
+  if (await phoneHasOtherName(prisma, phone, parsed.data.lastName)) {
+    return NextResponse.json({ error: NAME_MISMATCH_MESSAGE }, { status: 409 });
+  }
+  if ((await heldByAnotherGuest(prisma, mac, phone)) && !(await deviceIsAtIp(mac, requestIp))) {
+    return NextResponse.json({ error: DEVICE_HELD_MESSAGE }, { status: 409 });
+  }
+
   const mail = await getMailSettings();
   if (!isMailConfigured(mail)) {
     return NextResponse.json(
@@ -86,7 +103,9 @@ export async function POST(req: NextRequest) {
       tokenHash,
       expiresAt: new Date(Date.now() + SPONSOR_LINK_EXP_MIN * 60_000),
       sponsorEmail,
-      payload: parsed.data as unknown as Prisma.InputJsonValue,
+      // requestIp: the guest's address, for the device check at approval time
+      // (the approval request itself comes from the sponsor).
+      payload: { ...parsed.data, requestIp: requestIp ?? null } as unknown as Prisma.InputJsonValue,
       firstName: parsed.data.firstName,
       lastName: parsed.data.lastName,
       phone: onlyDigits(parsed.data.phone),

@@ -4,6 +4,8 @@ import { getPortalConfig } from "./config";
 import { isRegistrationActive, latestPerMac } from "./guestDevices";
 import { getMailSettings, isEmailVerificationActive } from "./mailer";
 import { planForLocationId } from "./locations";
+import { getSettingsRow } from "./settingsRow";
+import { remainingAccessMin } from "./sponsorAccess";
 import type { GuestRegistration } from "@prisma/client";
 
 /**
@@ -32,7 +34,12 @@ export type AddDeviceOptions = {
   label?: string | null;
   userAgent?: string;
   ipAddress?: string;
+  /** The guest is doing this themselves (not staff on their behalf). */
+  selfService?: boolean;
 };
+
+const NEEDS_SPONSOR_MESSAGE =
+  "Your approved access has ended — reconnect to the Wi-Fi and ask your sponsor again";
 
 export async function addDeviceForPhone(
   phone: string,
@@ -47,6 +54,8 @@ export async function addDeviceForPhone(
     select: { locationId: true },
   });
   const plan = await planForLocationId(cfg, planRow?.locationId);
+  const sponsorOnly = !!opts.selfService && !!(await getSettingsRow())?.sponsorRequired;
+  let minutes = plan.durationMin;
 
   const created = await prisma.$transaction(async (tx) => {
     // Serialize concurrent adds for this phone so the cap check + insert
@@ -60,6 +69,13 @@ export async function addDeviceForPhone(
       orderBy: { authorizedAt: "desc" },
     });
     const activeDevices = latestPerMac(rows).filter((r) => isRegistrationActive(r));
+    // With sponsored access on, an extra device shares what was approved: it
+    // never outlasts the guest's current access.
+    if (sponsorOnly) {
+      const left = remainingAccessMin(activeDevices);
+      if (left === null) throw new DeviceOpError(NEEDS_SPONSOR_MESSAGE, 403);
+      minutes = left;
+    }
     if (activeDevices.some((r) => r.macAddress === mac)) {
       throw new DeviceOpError("This device is already on the list", 409);
     }
@@ -109,7 +125,7 @@ export async function addDeviceForPhone(
         roomNumber: latest.roomNumber,
         locationId: latest.locationId,
         locationName: latest.locationName,
-        durationMin: plan.durationMin,
+        durationMin: minutes,
         downKbps: plan.downKbps,
         upKbps: plan.upKbps,
       },
@@ -119,7 +135,7 @@ export async function addDeviceForPhone(
   try {
     await authorizeGuest({
       mac,
-      minutes: plan.durationMin,
+      minutes,
       downKbps: plan.downKbps,
       upKbps: plan.upKbps,
       bytesQuotaMB: plan.quotaMB,
@@ -146,8 +162,15 @@ export async function addDeviceForPhone(
 export async function renewDeviceForPhone(
   phone: string,
   mac: string,
-  opts: { userAgent?: string; ipAddress?: string } = {},
+  opts: { userAgent?: string; ipAddress?: string; selfService?: boolean } = {},
 ): Promise<GuestRegistration> {
+  // A renewal grants fresh time, which only a sponsor may do.
+  if (opts.selfService && (await getSettingsRow())?.sponsorRequired) {
+    throw new DeviceOpError(
+      "Renewing needs a sponsor's approval — when your access ends, reconnect and ask again",
+      403,
+    );
+  }
   const cfg = await getPortalConfig();
 
   // An unverified guest can renew, but only for the grace window — otherwise

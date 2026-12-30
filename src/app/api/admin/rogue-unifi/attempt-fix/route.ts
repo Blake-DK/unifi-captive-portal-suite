@@ -1,15 +1,16 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requireAdmin } from "@/lib/adminGuard";
 import { audit } from "@/lib/audit";
-import { getSshCredentials, runCommand } from "@/lib/deviceSsh";
+import { runCommand, UBNT_DEFAULT } from "@/lib/deviceSsh";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 /**
- * Attempt to reach an un-onboarded UniFi device over SSH with the saved
- * credentials (the UniFi factory default ubnt/ubnt is always tried last —
- * getSshCredentials appends it), and report what it found. READ-ONLY: it runs
+ * Attempt to reach an un-onboarded UniFi device over SSH with the UniFi
+ * factory default login (ubnt/ubnt), and report what it found. The saved
+ * device logins are never tried: anything on the network can pose as an
+ * un-adopted UniFi device, and SSH hands it the password. READ-ONLY: it runs
  * `info`, never a reset. Resetting is destructive and stays a human decision
  * in the terminal, with the exact command shown here.
  */
@@ -23,7 +24,7 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: "The device has no usable IP address" }, { status: 400 });
   }
 
-  const creds = await getSshCredentials();
+  const creds = [UBNT_DEFAULT];
   const attempts: { username: string; ok: boolean; error?: string }[] = [];
 
   for (const cred of creds) {
@@ -72,8 +73,8 @@ export async function POST(req: NextRequest) {
       ok: false,
       attempts,
       error:
-        `None of the ${attempts.length} saved credential(s) authenticated to ${ip}. ` +
-        "Open the terminal to try a different login, or factory-reset the device physically.",
+        `The UniFi factory default login did not work on ${ip}. ` +
+        "Open the terminal to type a login, or factory-reset the device physically.",
     },
     { status: 502 },
   );

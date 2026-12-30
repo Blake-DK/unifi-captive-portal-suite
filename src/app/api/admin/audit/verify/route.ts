@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { requireAdmin } from "@/lib/adminGuard";
 import { audit } from "@/lib/audit";
-import { initialChainWalk, walkChain } from "@/lib/auditChain";
+import { firstBreakId, initialChainWalk, walkChain } from "@/lib/auditChain";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -28,21 +28,22 @@ export async function POST(req: NextRequest) {
     if (rows.length === 0) break;
     state = walkChain(state, rows);
     cursor = rows[rows.length - 1].id;
-    if (state.firstBreakId !== null) break;
   }
 
-  const ok = state.firstBreakId === null;
+  const brokenAt = firstBreakId(state);
+  const ok = brokenAt === null;
   audit(req, {
     actorType: "admin",
     actor: session.sub,
     action: "audit.verify",
-    detail: { ok, checked: state.checked, unverifiable: state.unverifiable, firstBreakId: state.firstBreakId },
+    detail: { ok, checked: state.checked, unverifiable: state.unverifiable, redacted: state.redacted, firstBreakId: brokenAt },
     outcome: ok ? "success" : "failure",
   });
   return NextResponse.json({
     ok,
     checked: state.checked,
     unverifiable: state.unverifiable,
-    firstBreakId: state.firstBreakId,
+    redacted: state.redacted,
+    firstBreakId: brokenAt,
   });
 }

@@ -23,7 +23,7 @@ export default async function RogueUnifiPage() {
           UniFi hardware seen on the network but not adopted on this site — a factory-reset AP
           waiting to be onboarded, a switch someone plugged in, or a neighbouring network&apos;s
           router. These cannot be blocked (the controller protects its own hardware). Use{" "}
-          <strong>Attempt fix</strong> to reach one over SSH with the saved credentials, the{" "}
+          <strong>Attempt fix</strong> to reach one over SSH with the factory default login, the{" "}
           <strong>terminal</strong> to try a different login or reset it, or <strong>ignore</strong>{" "}
           the ones that legitimately belong to someone else.
         </p>

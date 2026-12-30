@@ -7,8 +7,8 @@ export const runtime = "nodejs";
 
 /**
  * Subject Access Request (GDPR Art. 15) export: a machine-readable bundle of
- * everything the app holds about the data subject (all registrations + audit
- * references), downloaded as JSON. Audited.
+ * everything the app holds about the data subject (registrations, sponsor
+ * requests, email log, audit references), downloaded as JSON. Audited.
  */
 export async function GET(req: NextRequest, { params }: { params: Promise<{ phone: string }> }) {
   const { session, error } = await requireAdmin(req, { settings: true });
@@ -16,7 +16,7 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ phon
 
   const phone = decodeURIComponent((await params).phone);
   const bundle = await exportDataSubject(phone);
-  if (bundle.counts.registrations === 0) {
+  if (!bundle) {
     return NextResponse.json({ error: "User not found" }, { status: 404 });
   }
 

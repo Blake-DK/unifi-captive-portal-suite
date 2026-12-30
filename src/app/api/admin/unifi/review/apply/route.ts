@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { reapplyConflicts } from "@/lib/firewallReapply";
 import { requireAdmin } from "@/lib/adminGuard";
 import { audit } from "@/lib/audit";
 import { getPortalConfig } from "@/lib/config";
@@ -167,6 +168,42 @@ export async function POST(req: NextRequest) {
     const notes = zbfPlan ? zbfPlan.notes : classicPlan!.notes;
     const engine = zbf ? "zone-based" : detection.zbfDetected ? "zone-based (zones unresolved)" : "classic";
 
+    // New rules can only be appended, so rules from an earlier apply that
+    // belong below them, or no longer belong at all, would win. Refuse until
+    // those are removed instead of reporting an apply that has no effect.
+    const existingPolicies = zbfPlan ? await listFirewallPolicies() : [];
+    const existingRules = classicPlan && !detection.zbfDetected ? await listFirewallRules() : [];
+    const conflicts = zbfPlan
+      ? reapplyConflicts(
+          zbfPlan.policies.map((p) => ({ name: ruleName(p.name, p.destination.port), allow: p.action === "ALLOW" })),
+          existingPolicies.map((p) => ({ name: p.name ?? "", index: Number(p.index), enabled: p.enabled !== false })),
+        )
+      : reapplyConflicts(
+          classicPlan!.rules.flatMap((r) =>
+            portsOf(r).map((port) => ({
+              name: ruleName(r.description, port),
+              allow: r.action === "accept",
+              chain: r.ruleset,
+            })),
+          ),
+          existingRules.map((r) => ({
+            name: r.name ?? "",
+            index: Number(r.rule_index),
+            enabled: r.enabled !== false,
+            chain: r.ruleset,
+          })),
+        );
+    if (conflicts.length > 0) {
+      const message =
+        `Remove ${conflicts.length} rule(s) from an earlier apply first — they would override the new ones: ` +
+        `${conflicts.map((n) => `“${n}”`).join(", ")}. Delete them under the current policies on this page, then apply again.`;
+      if (confirm) {
+        return NextResponse.json({ error: message, critical, ...assessment, blocked: true }, { status: 409 });
+      }
+      assessment.blocked = true;
+      assessment.warnings.unshift(message);
+    }
+
     if (!confirm) {
       return NextResponse.json({
         preview: zbfPlan ? zbfPlan.policies : classicPlan!.rules,
@@ -236,7 +273,7 @@ export async function POST(req: NextRequest) {
     };
 
     if (zbfPlan) {
-      const existing = await listFirewallPolicies();
+      const existing = existingPolicies;
       const existingNames = new Set(existing.map((p) => p.name ?? ""));
       let nextIndex =
         Math.max(
@@ -277,7 +314,7 @@ export async function POST(req: NextRequest) {
         }
       }
     } else {
-      const existing = await listFirewallRules();
+      const existing = existingRules;
       const existingNames = new Set(existing.map((r) => r.name ?? ""));
       // Classic user rules live per-ruleset in the 2000-2999 window.
       const nextIndexByRuleset = new Map<string, number>();
