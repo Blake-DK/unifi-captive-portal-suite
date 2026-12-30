@@ -98,8 +98,7 @@ Run through this before pointing production SSIDs at the portal.
 - Nightly via cron; on demand: `./install.sh backup`.
 - **Restore:**
   ```bash
-  gunzip -c "$BACKUP_PATH/portal-YYYY-MM-DD-HHMM.sql.gz" \
-    | docker exec -i unifi-captive-portal-db psql -U portal portal
+  docker compose stop portal && ./install.sh restore && docker compose start portal
   ```
 
 **Disk full (the one that bites)**: a full `/` fails the on-boot migration and

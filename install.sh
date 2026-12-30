@@ -180,6 +180,31 @@ do_migrate() {
 # ---------------------------------------------------------------------------
 # setup — first-time bootstrap of .env, reverse proxy, stack, health
 # ---------------------------------------------------------------------------
+# Files docker-compose.yml mounts (or the docs tell you to run) that aren't in
+# the image. Fetches only what is missing, so it also repairs older installs.
+ensure_support_files() {
+  local branch="${1:-main}" f
+  for f in scripts/traefik-ops-watch.sh scripts/enable-logdash.sh; do
+    [ -f "$f" ] && continue
+    # Docker creates an empty directory for a missing bind-mount source.
+    if [ -d "$f" ] && ! rmdir "$f"; then
+      echo "!! $(pwd)/$f should be a file but is a directory — remove it, then re-run."; return 1
+    fi
+    echo "==> Fetching $f"
+    if ! { mkdir -p scripts && curl -fsSL "https://raw.githubusercontent.com/${REPO_SLUG}/${branch}/$f" -o "$f.tmp" \
+        && chmod 755 "$f.tmp" && mv "$f.tmp" "$f"; }; then
+      rm -f "$f.tmp"
+      echo "!! Could not fetch $f into $(pwd)/scripts — check the network and that you can write there."; return 1
+    fi
+  done
+}
+
+# The release line this host follows, as a git branch.
+release_branch() {
+  local tag; tag="$(sed -n 's/^IMAGE_TAG="\{0,1\}\([^"]*\)"\{0,1\}.*/\1/p' .env 2>/dev/null | head -1)"
+  case "${tag:-$CHANNEL}" in develop|nightly) echo "${tag:-$CHANNEL}";; *) echo main;; esac
+}
+
 do_setup() {
   goto_deploy_dir
   set -e
@@ -187,6 +212,9 @@ do_setup() {
   on_err() { local rc=$?; echo ""; echo "!! setup failed during: ${CURRENT_STEP} (exit ${rc})"; echo "   Fix the cause above, then re-run ./install.sh setup — it resumes from here."; exit "$rc"; }
   trap on_err ERR
   need_docker
+
+  CURRENT_STEP="fetching support files"
+  ensure_support_files "$(release_branch)"
 
   # --- 1. .env ---
   CURRENT_STEP="creating .env"
@@ -373,6 +401,7 @@ do_update() {
   goto_deploy_dir
   need_docker
   set -e
+  ensure_support_files "$(release_branch)"
   echo "==> Disk before:"; df -h / | awk 'NR==1 || /\//{print}'
   echo "==> Pulling latest image..."
   registry_login
@@ -475,6 +504,10 @@ do_restore() {
     echo "==> Newest dump: $dump"
   fi
   [ -f "$dump" ] || { echo "!! Not found: $dump"; exit 1; }
+  # Prove the dump is whole before touching anything.
+  gunzip -t "$dump" || { echo "!! $dump is damaged — nothing was changed."; exit 1; }
+  gunzip -c "$dump" | tail -n 20 | grep -q 'PostgreSQL database dump complete' \
+    || { echo "!! $dump is not a complete database dump — nothing was changed."; exit 1; }
   docker inspect "$CONTAINER_DB" >/dev/null 2>&1 || { echo "!! DB container '$CONTAINER_DB' is not running"; exit 1; }
   echo ""
   echo "    Restore '$dump' into '$CONTAINER_DB' database 'portal'."
@@ -484,10 +517,20 @@ do_restore() {
   fi
   read -rp "    Type 'restore' to proceed: " ans
   [ "$ans" = "restore" ] || { echo "aborted"; exit 1; }
-  echo "==> Resetting schema..."
-  docker exec -i "$CONTAINER_DB" psql -v ON_ERROR_STOP=1 -U portal -d portal -c "DROP SCHEMA public CASCADE; CREATE SCHEMA public;"
+  echo "==> Saving the current database first..."
+  docker exec "$CONTAINER_DB" sh -c '
+    set -o pipefail
+    f=/backups/pre-restore-$(date +%F-%H%M%S).sql.gz
+    if pg_dump -U portal portal | gzip > "$f.tmp"; then mv "$f.tmp" "$f"; echo "    wrote $f (delete it once you are happy with the restore)";
+    else rm -f "$f.tmp"; exit 1; fi' \
+    || { echo "!! Could not save the current database — nothing was changed."; exit 1; }
   echo "==> Restoring..."
-  gunzip -c "$dump" | docker exec -i "$CONTAINER_DB" psql -v ON_ERROR_STOP=1 -U portal -d portal >/dev/null
+  # One transaction: COMMIT is only sent once the whole dump went through, so
+  # any failure leaves the current database exactly as it was.
+  if ! { echo 'BEGIN; DROP SCHEMA public CASCADE; CREATE SCHEMA public;'; gunzip -c "$dump" && echo 'COMMIT;'; } \
+      | docker exec -i "$CONTAINER_DB" psql -v ON_ERROR_STOP=1 -U portal -d portal >/dev/null; then
+    echo "!! Restore FAILED — the database was left as it was before."; exit 1
+  fi
   echo "==> Done. Start the app if you stopped it:  docker compose start portal"
 }
 
@@ -506,8 +549,8 @@ do_install() {
     # directory), fetching only the files not already there. No nested subdir.
     cd "$(cd "$(dirname "$0")" && pwd)"
     echo "==> Setting up in $(pwd) (line: ${branch})"
-    [ -f docker-compose.yml ] || { echo "==> Fetching docker-compose.yml"; curl -fsSLO "$base/docker-compose.yml"; }
-    [ -f .env.example ]      || { echo "==> Fetching .env.example";      curl -fsSLO "$base/.env.example"; }
+    [ -f docker-compose.yml ] || { echo "==> Fetching docker-compose.yml"; curl -fsSLO "$base/docker-compose.yml" || exit 1; }
+    [ -f .env.example ]      || { echo "==> Fetching .env.example";      curl -fsSLO "$base/.env.example" || exit 1; }
   else
     # Piped in via `bash <(curl ...)`: create a fresh directory, fetch everything
     # (including install.sh so subcommands work afterward).
@@ -518,7 +561,8 @@ do_install() {
       echo "!! ./${dir} already looks set up. cd in and run: ./install.sh setup"; exit 1
     fi
     echo "==> Fetching docker-compose.yml, .env.example, install.sh"
-    curl -fsSL --remote-name-all "$base"/{docker-compose.yml,.env.example,install.sh}
+    curl -fsSL --remote-name-all "$base"/{docker-compose.yml,.env.example,install.sh} \
+      || { echo "!! Download failed — nothing was started."; exit 1; }
     chmod +x install.sh
   fi
   [ "$branch" != main ] && CHANNEL="$branch"
