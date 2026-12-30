@@ -3,7 +3,7 @@
 # Never used in production. Run via test/e2e/run.sh (CI and local alike).
 services:
   db:
-    image: postgres:16-alpine
+    image: postgres:19-alpine
     environment:
       POSTGRES_USER: e2e
       POSTGRES_PASSWORD: e2e
