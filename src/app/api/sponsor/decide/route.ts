@@ -86,7 +86,10 @@ export async function POST(req: NextRequest) {
   try {
     result = await registerGuest(
       row.payload as unknown as GuestRegistrationInput,
-      { origin: req.nextUrl.origin },
+      {
+        origin: req.nextUrl.origin,
+        ipAddress: (row.payload as { requestIp?: string | null }).requestIp ?? undefined,
+      },
       { minutesOverride: minutes },
     );
   } catch (err) {

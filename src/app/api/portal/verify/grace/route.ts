@@ -4,7 +4,6 @@ import { authorizeGuest, guestClientNote } from "@/lib/unifi";
 import { getPortalConfig } from "@/lib/config";
 import { planForLocationId } from "@/lib/locations";
 import { getMailSettings, isEmailVerificationActive } from "@/lib/mailer";
-import { createMagicLinkToken } from "@/lib/guestAuth";
 import { canonicalizeMac } from "@/lib/mac";
 import { clientIp, rateLimit } from "@/lib/rateLimit";
 import { audit } from "@/lib/audit";
@@ -97,10 +96,10 @@ export async function POST(req: NextRequest) {
     detail: { minutes },
   });
 
+  // No sign-in token here: the caller only proved it knows a MAC address.
   return NextResponse.json({
     ok: true,
     redirect: cfg.portalSuccessUrl || null,
-    magicToken: await createMagicLinkToken(latest.phone),
     grantedMin: minutes,
   });
 }

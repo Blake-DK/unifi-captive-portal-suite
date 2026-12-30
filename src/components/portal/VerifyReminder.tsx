@@ -49,7 +49,6 @@ export function VerifyReminder({
       const successParams = new URLSearchParams({ verify: "1", min: String(graceMin) });
       const target = data?.redirect || params.get("url") || "";
       if (target) successParams.set("url", target);
-      if (data?.magicToken) successParams.set("magic", data.magicToken);
       router.push(`/portal/success?${successParams.toString()}`);
     } catch {
       setError("Network error. Please try again.");

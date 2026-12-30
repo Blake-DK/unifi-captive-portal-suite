@@ -32,6 +32,7 @@ export async function POST(req: NextRequest) {
       label,
       userAgent: req.headers.get("user-agent") ?? undefined,
       ipAddress: clientIp(req),
+      selfService: true,
     });
     audit(req, {
       actorType: "guest",

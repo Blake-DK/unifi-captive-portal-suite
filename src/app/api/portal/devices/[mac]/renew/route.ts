@@ -19,6 +19,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ mac
     const device = await renewDeviceForPhone(phone, mac, {
       userAgent: req.headers.get("user-agent") ?? undefined,
       ipAddress: clientIp(req),
+      selfService: true,
     });
     audit(req, { actorType: "guest", actor: phone, action: "guest.device_renew", target: mac });
     return NextResponse.json(jsonSafe({ ok: true, device }));
