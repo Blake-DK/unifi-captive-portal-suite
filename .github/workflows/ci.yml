@@ -20,30 +20,22 @@ concurrency:
   group: ci-${{ github.event.pull_request.number || github.sha }}
   cancel-in-progress: true
 
-permissions:
-  contents: read
-
 jobs:
   test:
-    # Our own branches run on the self-hosted pool. This repository is public,
-    # so pull requests from forks stay on throwaway GitHub-hosted runners.
-    runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-latest' || fromJSON('["self-hosted","dmz"]') }}
-    timeout-minutes: 20
+    runs-on: ubuntu-latest
     services:
       # The job runs directly on the runner (no `container:`), so the
       # service is only reachable via localhost:<mapped-port> — not by
       # service name. Gitea's act_runner networking allowed hostname
       # resolution here; real GitHub-hosted runners don't.
       postgres:
-        image: postgres:16-alpine # same major as docker-compose.yml
+        image: postgres:16-alpine
         env:
           POSTGRES_USER: ci
           POSTGRES_PASSWORD: ci
           POSTGRES_DB: portal
-        # Container port only: Docker picks a free host port. The runner's
-        # instances share one host, so a fixed 5432 would clash between jobs.
         ports:
-          - 5432
+          - 5432:5432
         options: >-
           --health-cmd pg_isready
           --health-interval 5s
@@ -52,13 +44,11 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v7
-        with:
-          persist-credentials: false
 
       - name: Set up Node
         uses: actions/setup-node@v7
         with:
-          node-version: 26 # same major as the Dockerfile
+          node-version: 24
           cache: "npm"
 
       - name: Install dependencies
@@ -74,11 +64,10 @@ jobs:
         # Hand-authored migrations: prove the chain applies from zero (the
         # exact entrypoint boot command) and matches schema.prisma.
         env:
-          PGPORT: ${{ job.services.postgres.ports['5432'] }}
-          DATABASE_URL: postgresql://ci:ci@localhost:${{ job.services.postgres.ports['5432'] }}/portal
+          DATABASE_URL: postgresql://ci:ci@localhost:5432/portal
         run: |
           for i in $(seq 1 30); do
-            (echo > "/dev/tcp/localhost/$PGPORT") 2>/dev/null && break
+            (echo > /dev/tcp/localhost/5432) 2>/dev/null && break
             [ "$i" = 30 ] && { echo "postgres service never came up" >&2; exit 1; }
             sleep 2
           done
