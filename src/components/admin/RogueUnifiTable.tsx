@@ -256,8 +256,8 @@ export function RogueUnifiTable({ canControl }: { canControl: boolean }) {
           <DialogHeader>
             <DialogTitle>Attempt fix — {fixFor?.ip}</DialogTitle>
             <DialogDescription>
-              Tries each saved SSH credential (and the UniFi factory default) against the device
-              and reports its status. Nothing is changed: a factory reset wipes the device, so
+              Tries the UniFi factory default login against the device and reports its status. Your
+              saved logins are never sent to a device that isn&apos;t adopted. Nothing is changed: a factory reset wipes the device, so
               that stays your call in the terminal.
             </DialogDescription>
           </DialogHeader>
@@ -313,7 +313,7 @@ export function RogueUnifiTable({ canControl }: { canControl: boolean }) {
         </DialogContent>
       </Dialog>
 
-      {/* Terminal (saved creds, or one-off login) */}
+      {/* Terminal (factory default, or one-off login) */}
       <Dialog
         open={termFor !== null}
         onOpenChange={(o) => {
@@ -327,8 +327,8 @@ export function RogueUnifiTable({ canControl }: { canControl: boolean }) {
           <DialogHeader>
             <DialogTitle>Terminal — {termFor?.ip}</DialogTitle>
             <DialogDescription>
-              Leave the login blank to try the saved credentials in order. A username and password
-              typed here are used for this session only and are never stored.
+              Leave the login blank to try the UniFi factory default. Only type one of your own
+              passwords if you are sure what this device is. A login typed here is used for this session only and is never stored.
             </DialogDescription>
           </DialogHeader>
           {!termOpen ? (
