@@ -106,7 +106,7 @@ services:
   # from the shared ./traefik mount, routes live from the portal's
   # /api/traefik/config (HTTP provider), certs via Cloudflare DNS-01.
   traefik:
-    image: traefik:v3.6
+    image: traefik:v3.8
     container_name: unifi-captive-portal-traefik
     restart: unless-stopped
     profiles: ["traefik"]
@@ -137,7 +137,7 @@ services:
   # requests it (marker file) or its static config changes — the portal
   # itself never gets the docker socket. See scripts/traefik-ops-watch.sh.
   traefik-ops:
-    image: docker:28-cli
+    image: docker:29-cli
     container_name: unifi-captive-portal-traefik-ops
     restart: unless-stopped
     profiles: ["traefik"]
