@@ -41,6 +41,32 @@ export async function GET(req: NextRequest) {
     },
   });
 
+  const sponsorRequests = await prisma.sponsorRequest.findMany({
+    where: { phone },
+    orderBy: { createdAt: "desc" },
+    select: {
+      createdAt: true,
+      status: true,
+      decidedAt: true,
+      sponsorEmail: true,
+      firstName: true,
+      lastName: true,
+      macAddress: true,
+    },
+  });
+  // Confirmed addresses only: anyone can type someone else's into the form.
+  const emails = [...new Set(registrations.flatMap((r) => (r.email && r.emailVerifiedAt ? [r.email] : [])))];
+  const emailsSent = emails.length
+    ? await prisma.emailLog.findMany({
+        where: {
+          kind: { in: ["verify", "expiry"] },
+          OR: emails.map((to) => ({ to: { equals: to, mode: "insensitive" as const } })),
+        },
+        orderBy: { createdAt: "desc" },
+        select: { createdAt: true, to: true, subject: true, ok: true },
+      })
+    : [];
+
   audit(req, {
     actorType: "guest",
     actor: phone,
@@ -53,8 +79,10 @@ export async function GET(req: NextRequest) {
       exportedAt: new Date().toISOString(),
       phone,
       registrations,
+      sponsorRequests,
+      emailsSent,
       note:
-        "This is everything the guest portal stores about you. Rows with anonymizedAt set have had their personal fields cleared by the retention policy.",
+        "This is what the guest portal stores about you, apart from its security log (ask staff for that). Rows with anonymizedAt set have had their personal fields cleared by the retention policy.",
     },
     {
       headers: {

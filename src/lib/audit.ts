@@ -55,35 +55,44 @@ async function syslogTarget(): Promise<{ host: string; port: number } | null> {
   return syslogCache.host ? syslogCache : null;
 }
 
+/** Serialize appends: two writers reading the same tip would fork the chain,
+ * and every later verify would report a false break. Held until tx ends. */
+export async function lockAuditChain(tx: Prisma.TransactionClient): Promise<void> {
+  await tx.$executeRaw`SELECT pg_advisory_xact_lock(${CHAIN_LOCK_KEY})`;
+}
+
+/** Append one row. The caller holds lockAuditChain(tx). */
+export async function appendChained(tx: Prisma.TransactionClient, entry: AuditEntry, ip: string | null) {
+  const prev = await tx.auditLog.findFirst({
+    orderBy: { id: "desc" },
+    select: { chainHash: true },
+  });
+  // createdAt is set here (not by the DB default) so the hashed value is
+  // exactly what the row stores.
+  const row = {
+    createdAt: new Date(),
+    actorType: entry.actorType,
+    actor: entry.actor,
+    action: entry.action,
+    target: entry.target ?? null,
+    detail: entry.detail ?? null,
+    ip,
+    outcome: entry.outcome ?? "success",
+  };
+  await tx.auditLog.create({
+    data: {
+      ...row,
+      detail: (entry.detail ?? undefined) as Prisma.InputJsonValue | undefined,
+      chainHash: chainHashOf(prev?.chainHash ?? null, row),
+    },
+  });
+  return row;
+}
+
 async function chainedInsert(entry: AuditEntry, ip: string | null): Promise<void> {
   await prisma.$transaction(async (tx) => {
-    // Serialize appends: two writers reading the same tip would fork the
-    // chain, and every later verify would report a false break.
-    await tx.$executeRaw`SELECT pg_advisory_xact_lock(${CHAIN_LOCK_KEY})`;
-    const prev = await tx.auditLog.findFirst({
-      orderBy: { id: "desc" },
-      select: { chainHash: true },
-    });
-    // createdAt is set here (not by the DB default) so the hashed value is
-    // exactly what the row stores.
-    const row = {
-      createdAt: new Date(),
-      actorType: entry.actorType,
-      actor: entry.actor,
-      action: entry.action,
-      target: entry.target ?? null,
-      detail: entry.detail ?? null,
-      ip,
-      outcome: entry.outcome ?? "success",
-    };
-    await tx.auditLog.create({
-      data: {
-        ...row,
-        detail: (entry.detail ?? undefined) as Prisma.InputJsonValue | undefined,
-        chainHash: chainHashOf(prev?.chainHash ?? null, row),
-      },
-    });
-    return row;
+    await lockAuditChain(tx);
+    return appendChained(tx, entry, ip);
   }).then(async (row) => {
     // SIEM forwarding, best-effort and after the row is committed.
     const target = await syslogTarget();

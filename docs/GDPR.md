@@ -52,6 +52,8 @@ Source of truth: `prisma/schema.prisma`. Personal data actually stored:
 |---|---|---|---|
 | `GuestRegistration` | first/last name, phone, email, optional CPF, MAC, AP MAC, SSID, IP address, user-agent, location/building/room, byte counters, timestamps, device label | Provide + manage network access; per-guest usage/troubleshooting | Per-location retention policy: *keep forever* or *anonymize N days after expiry/revocation* (hourly job). Anonymisation scrubs identifying fields **but deliberately keeps the MAC**: see §8 gap. |
 | `AuditLog` | admin username / guest phone, action, target (MAC/phone/username/path), IP, timestamp | Security, accountability, breach investigation | `auditRetentionDays` window (0 = keep forever), **set a finite window**. |
+| `SponsorRequest` | name, phone, MAC, IP address and the submitted form (incl. email), sponsor address | Sponsor approval | Deleted with its registration; denied/expired requests follow the default retention policy |
+| `EmailLog` | recipient address, subject | Delivery troubleshooting | Same window as `AuditLog` |
 | `AdminUser` | username, password hash (bcrypt/argon), TOTP secret, last-login | Admin authentication | Life of the account; deleted on account removal |
 | `Voucher` / `Event` | created-by admin username; links to registrations | Access issuance, event tracking | With the record; event CSV export contains guest PII |
 | UniFi controller (processor) | MAC, session history, DPI app/category | Network operation | Controller-side retention (**not** governed by this app's job) |
@@ -82,23 +84,26 @@ and treat it as elevated-risk PII.
 - **Right-to-erasure action** (a guest's admin page → *Erase & forget*,
   full-admin only): blocks every device MAC the subject used (UniFi block-sta: disconnect + refuse reconnection, recorded as a blocked device with reason
   "Blocked on GDPR data request", so their gear can't quietly rejoin), deletes
-  all the subject's registration rows, and pseudonymises their identifier in the
-  audit log, then surfaces a reminder listing the MACs to scrub controller-side.
-  Audited `guest.erase`.
+  the subject's registrations, sponsor requests and email-log rows, and replaces
+  their phone and email throughout the audit log, then surfaces a reminder listing the MACs to scrub controller-side.
+  Audited `guest.erase`, without the phone number. The edited audit rows are
+  listed in a chained `audit.redact` entry, so *Verify chain* reports them as
+  redacted and still catches any other change.
 
 **Gaps / actions:**
 - **Set finite retention** in production (defaults are "keep forever"). Choose
   periods per the controller's policy and document them here. *(Retention is
   now a preset selector in the admin UI, the value is still a policy choice.)*
 - Erasure is **DB-side only**: it does not reach the UniFi controller's MAC/
-  session/DPI history or the mail provider's logs. The action flags the manual
+  session/DPI history, the mail provider's logs, database backups, or audit
+  entries already forwarded to a syslog server. The action flags the manual
   controller-side step; treat that step as part of the documented procedure.
 
 ## 6. Data subject rights, current handling
 
 | Right | Today | Gap |
 |---|---|---|
-| **Access (SAR)** | Guest self-service shows their devices/profile; admin *Export data (SAR)* downloads a machine-readable JSON bundle of all registrations + audit references held | Controller/mail-provider data is out of band |
+| **Access (SAR)** | Guest self-service shows their devices/profile; admin *Export data (SAR)* downloads a machine-readable JSON bundle of all registrations, sponsor requests, email-log rows and audit references held | Controller/mail-provider data is out of band |
 | **Rectification** | Guest can edit profile; admin can edit records | OK |
 | **Erasure** | Admin *Erase & forget* blocks the subject's device MACs (reason "GDPR data request"), deletes the subject, and pseudonymises the audit log in one action (see §5) | Controller-side MAC/session/DPI scrub is still manual (flagged by the action) |
 | **Restriction / objection** | Revoke access; manual | No self-serve objection flow |
