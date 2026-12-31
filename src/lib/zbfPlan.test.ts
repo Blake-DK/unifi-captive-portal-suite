@@ -174,10 +174,15 @@ describe("policyPayload", () => {
       source: Record<string, unknown>;
       destination: Record<string, unknown>;
       create_allow_respond?: boolean;
+      connection_state_type?: string;
+      connection_states?: string[];
     };
     // BLOCKs must switch respond-traffic off explicitly — the server default
     // is ON and a BLOCK with it is rejected.
     assert.equal(isoPayload.create_allow_respond, false);
+    // New connections only: replies to connections opened from the LAN pass.
+    assert.equal(isoPayload.connection_state_type, "CUSTOM");
+    assert.deepEqual(isoPayload.connection_states, ["NEW", "INVALID"]);
     assert.equal(isoPayload.source.matching_target, "ANY");
     assert.equal(isoPayload.source.matching_target_type, undefined);
     assert.equal(isoPayload.source.network_ids, undefined);

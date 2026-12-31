@@ -18,9 +18,18 @@ export type FirewallTarget = { name: string; ip: string };
  * re-applies skip existing entries and how the cleanup view tells ours apart. */
 export const PORTAL_RULE_PREFIX = "Portal: ";
 
-/** The exact name a planned rule/policy gets at apply time. */
+const MAX_RULE_NAME = 64;
+
+/** The exact name a planned rule/policy gets at apply time. Applies skip names
+ * that already exist, so a name too long for the controller ends in a short
+ * hash of the full one — cut names alone could be equal for different rules. */
 export function portalRuleName(description: string, port?: string | null): string {
-  return `${PORTAL_RULE_PREFIX}${description}${port ? ` :${port}` : ""}`.slice(0, 64);
+  const full = `${PORTAL_RULE_PREFIX}${description}${port ? ` :${port}` : ""}`;
+  if (full.length <= MAX_RULE_NAME) return full;
+  let h = 0x811c9dc5; // FNV-1a
+  for (let i = 0; i < full.length; i++) h = Math.imul(h ^ full.charCodeAt(i), 0x01000193) >>> 0;
+  const tail = ` #${h.toString(16).padStart(8, "0")}`;
+  return full.slice(0, MAX_RULE_NAME - tail.length) + tail;
 }
 
 export type PlanNetwork = {

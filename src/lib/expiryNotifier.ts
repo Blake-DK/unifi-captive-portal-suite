@@ -109,6 +109,13 @@ export async function runExpiryNotify(): Promise<ExpiryNotifyStats | null> {
     if (!governing.has(r.id)) continue;
     const expiresAt = new Date(r.authorizedAt.getTime() + r.durationMin * 60_000);
     const minutesLeft = Math.max(1, Math.round((expiresAt.getTime() - now) / 60_000));
+    // Claim the row before sending: a slow mail server can keep one run going
+    // when the next starts, and only one of them may send.
+    const claimed = await prisma.guestRegistration.updateMany({
+      where: { id: r.id, expiryNotifiedAt: null },
+      data: { expiryNotifiedAt: new Date() },
+    });
+    if (claimed.count !== 1) continue;
     try {
       const rendered = renderExpiryEmail(mail, {
         firstName: r.firstName,
@@ -118,13 +125,12 @@ export async function runExpiryNotify(): Promise<ExpiryNotifyStats | null> {
         renewUrl,
       });
       await sendMail(mail, { to: r.email!, ...rendered, kind: "expiry" });
-      await prisma.guestRegistration.update({
-        where: { id: r.id },
-        data: { expiryNotifiedAt: new Date() },
-      });
       sent++;
     } catch (err) {
       failed++;
+      await prisma.guestRegistration
+        .updateMany({ where: { id: r.id }, data: { expiryNotifiedAt: null } })
+        .catch(() => {});
       console.error(`Expiry notification to ${r.email} failed:`, err);
     }
   }

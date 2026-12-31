@@ -11,6 +11,7 @@ import { ensureTraefikFiles } from "@/lib/traefikStatic";
 import { clearAdminAccessCache } from "@/lib/adminHost";
 import { ipInCidr } from "@/lib/firewallPlan";
 import { clientIp } from "@/lib/rateLimit";
+import { onlySent } from "@/lib/settingsDiff";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -139,7 +140,7 @@ export async function POST(req: NextRequest) {
       ? primaryColor.trim()
       : "#171717";
 
-  const updateData: Record<string, unknown> = {
+  const allData: Record<string, unknown> = {
     brandName, logoUrl, backgroundUrl, primaryColor: safeColor, termsOfUse, privacyNotice, privacyContact, welcomeText,
     unifiUrl, unifiUsername, unifiSite,
     // Backup-account usernames; a slot is active only when its password is
@@ -287,6 +288,8 @@ export async function POST(req: NextRequest) {
     emailVerifyBody: typeof emailVerifyBody === "string" && emailVerifyBody.trim() ? emailVerifyBody : "Tap the button below to confirm your email address and unlock your full WiFi access.",
     emailVerifyButton: typeof emailVerifyButton === "string" && emailVerifyButton.trim() ? emailVerifyButton : "Confirm email address",
   };
+
+  const updateData = onlySent(allData, body);
 
   // Blank = unchanged (the GET never returns the stored values). Secrets are
   // encrypted at rest (see src/lib/secrets.ts).

@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { requireAdmin } from "@/lib/adminGuard";
 import { jsonSafe } from "@/lib/utils";
-import { aggregateSummaries, statusOnHost, type ShardStatus } from "@/lib/loadTest";
+import { aggregateSummaries, runFinished, statusOnHost, type ShardStatus } from "@/lib/loadTest";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -34,10 +34,10 @@ export async function GET(req: NextRequest) {
     }),
   );
 
-  const allTerminal = shards.every((s) => s.state !== "running");
+  const allTerminal = runFinished(shards, run);
   let out = run;
   if (allTerminal) {
-    const anyError = shards.some((s) => s.state === "error");
+    const anyError = shards.some((s) => s.state === "error" || s.state === "unreachable");
     const summary = aggregateSummaries(shards.map((s) => s.summary));
     out = await prisma.loadTestRun.update({
       where: { id: runId },

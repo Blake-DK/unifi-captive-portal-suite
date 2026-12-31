@@ -112,6 +112,29 @@ export async function runConfigWatchCycle(
   return { changed: true, summary };
 }
 
+/**
+ * Versions stored before scrubSecrets covered every secret field can hold some
+ * in clear text. Clean them in place, hash included, so the next poll compares
+ * like with like and does not report a change.
+ */
+export async function scrubStoredSnapshots(): Promise<number> {
+  const ids = await prisma.configSnapshot.findMany({ select: { id: true } });
+  let cleaned = 0;
+  for (const { id } of ids) {
+    const row = await prisma.configSnapshot.findUnique({ where: { id }, select: { data: true } });
+    if (!row) continue;
+    const data = scrubSecrets(row.data);
+    const canonical = stableJson(data);
+    if (canonical === stableJson(row.data)) continue;
+    await prisma.configSnapshot.update({
+      where: { id },
+      data: { data: data as never, hash: createHash("sha256").update(canonical).digest("hex") },
+    });
+    cleaned++;
+  }
+  return cleaned;
+}
+
 let started = false;
 
 /** Hourly, like Auvik's default poll. */
@@ -127,6 +150,10 @@ export function startConfigWatch(): void {
   };
   const timer = setInterval(tick, 60 * 60 * 1000);
   timer.unref?.();
+  // Before the first poll, whether or not the watch is still enabled.
+  void scrubStoredSnapshots()
+    .then((n) => n > 0 && console.log(`Config history: removed secrets from ${n} stored version(s).`))
+    .catch((err) => console.error("Cleaning stored config versions failed:", err));
   setTimeout(tick, 120_000).unref?.();
   console.log("Config watch started (hourly).");
 }

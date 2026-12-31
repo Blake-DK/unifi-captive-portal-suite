@@ -239,3 +239,58 @@ describe("predefined zone-matrix defaults", () => {
     assert.match(fix.unfixable.join(" "), /hand-made wide/);
   });
 });
+
+describe("policies that match only part of a flow", () => {
+  const port = { port_matching_type: "SPECIFIC", port: "443" };
+  const toPos = (name: string, index: number, action: string, extra: object = {}, dst: Record<string, unknown> = {}) =>
+    ({ name, index, action, source: ep("zi"), destination: ep("zp", dst), ...extra }) as LiveZbfPolicy;
+  const rowsFor = (...p: LiveZbfPolicy[]) => checkPciSegmentation(zbfInput(p));
+  const corpIn = (rows: ReturnType<typeof rowsFor>, id: string) => !!rows.find((r) => r.id === id && /Corp/.test(r.title + r.detail));
+
+  it("a narrow allow does not hide a broad one below it", () => {
+    const rows = rowsFor(toPos("api", 1, "ALLOW", {}, port), toPos("everything", 2, "ALLOW"));
+    assert.equal(rows.find((r) => r.id === "in-broad-p1")!.evidence, "everything");
+    assert.ok(corpIn(rows, "in-narrow-p1"));
+  });
+
+  it("a narrow allow above a full block is an exception; without the block the rest is open", () => {
+    const closed = rowsFor(toPos("api", 1, "ALLOW", {}, port), toPos("rest", 2, "BLOCK"));
+    assert.ok(corpIn(closed, "in-narrow-p1") && !corpIn(closed, "in-default-p1"));
+    const open = rowsFor(toPos("api", 1, "ALLOW", {}, port));
+    assert.ok(corpIn(open, "in-narrow-p1") && corpIn(open, "in-default-p1"));
+    assert.ok(planPciFixes(zbfInput([toPos("api", 1, "ALLOW", {}, port)])).policies.some((p) => p.name === "Block Corp → PCI POS"));
+  });
+
+  it("a block for one port, protocol, host, schedule or packet state is not isolation", () => {
+    const partial: LiveZbfPolicy[] = [
+      toPos("port", 1, "BLOCK", {}, port),
+      toPos("tcp", 1, "BLOCK", { protocol: "tcp" }),
+      toPos("host", 1, "BLOCK", {}, { matching_target: "IP", ips: ["10.0.50.9"] }),
+      toPos("nights", 1, "BLOCK", { schedule: { mode: "EVERY_DAY" } }),
+      toPos("invalid", 1, "BLOCK", { connection_state_type: "CUSTOM", connection_states: ["INVALID"] }),
+    ];
+    for (const p of partial) assert.ok(!corpIn(rowsFor(p), "in-blocked-p1"), String(p.name));
+    const ours = toPos("ours", 1, "BLOCK", { connection_state_type: "CUSTOM", connection_states: ["NEW", "INVALID"] });
+    assert.ok(corpIn(rowsFor(ours), "in-blocked-p1"));
+    assert.ok(corpIn(rowsFor(toPos("cidr", 1, "BLOCK", {}, { matching_target: "IP", ips: ["10.0.0.0/16"] })), "in-blocked-p1"));
+  });
+
+  it("an allow for return traffic is not an opening", () => {
+    const rows = rowsFor(toPos("replies", 1, "ALLOW", { connection_state_type: "RESPOND_ONLY" }), toPos("rest", 2, "BLOCK"));
+    assert.ok(corpIn(rows, "in-blocked-p1"));
+  });
+
+  it("classic: same walk, and only the rulesets the flow passes", () => {
+    const corpRules = (...rules: object[]) =>
+      checkPciSegmentation({ pciNetworkIds: ["p1"], networks: nets, zones: null, policies: null, rules: rules as never });
+    const flow = { src_address: "10.90.0.0/24", dst_address: "10.0.50.0/24" };
+    const shadowed = corpRules(
+      { ...flow, name: "api", rule_index: 2000, action: "accept", dst_port: "443" },
+      { ...flow, name: "wide", rule_index: 2001, action: "accept" },
+    );
+    assert.equal(shadowed.find((r) => r.id === "in-broad-p1")!.evidence, "wide");
+    assert.ok(!corpIn(corpRules({ name: "wan drop", ruleset: "WAN_IN", rule_index: 2000, action: "drop" }), "in-blocked-p1"));
+    assert.ok(corpIn(corpRules({ ...flow, name: "out", ruleset: "LAN_OUT", rule_index: 2000, action: "drop" }), "in-blocked-p1"));
+    assert.ok(!corpIn(corpRules({ ...flow, name: "invalid", rule_index: 2000, action: "drop", state_invalid: true }), "in-blocked-p1"));
+  });
+});

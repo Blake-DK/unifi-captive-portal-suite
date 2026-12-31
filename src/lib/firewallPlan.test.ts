@@ -270,3 +270,14 @@ describe("assessLockout internet-side admins", () => {
     assert.match(a.warnings.join(" "), /internet/);
   });
 });
+
+describe("portalRuleName for long names", () => {
+  it("keeps names that differ only past the limit apart, and is stable", () => {
+    const long = "Isolate zone “A very long guest zone name” — block traffic to zone ";
+    const [a, b] = [portalRuleName(long + "Internal"), portalRuleName(long + "Servers")];
+    assert.notEqual(a, b);
+    assert.ok(a.length <= 64 && b.length <= 64);
+    assert.equal(a, portalRuleName(long + "Internal"));
+    assert.notEqual(portalRuleName(long, "80"), portalRuleName(long, "443"));
+  });
+});

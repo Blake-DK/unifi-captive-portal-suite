@@ -172,27 +172,40 @@ export default function AdminAccountsPage() {
     );
   };
 
-  const resetPassword = (a: Account) => {
-    const pw = prompt(`New password for "${a.username}" (min 8 characters):`);
-    if (!pw) return;
-    act(() =>
-      fetch(`/api/admin/accounts/${a.id}`, {
-        method: "PATCH",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ password: pw }),
-      }),
-    );
+  // Password / 2FA reset: both need the acting admin's own password.
+  const [resetting, setResetting] = useState<{ account: Account; kind: "password" | "totp" } | null>(null);
+  const [newPassword, setNewPassword] = useState("");
+  const [ownPassword, setOwnPassword] = useState("");
+  const [resetBusy, setResetBusy] = useState(false);
+  const [resetError, setResetError] = useState<string | null>(null);
+
+  const openReset = (account: Account, kind: "password" | "totp") => {
+    setResetting({ account, kind });
+    setNewPassword("");
+    setOwnPassword("");
+    setResetError(null);
   };
 
-  const resetTotp = (a: Account) => {
-    if (!confirm(`Reset 2FA for "${a.username}"? They can re-enrol after their next login.`)) return;
-    act(() =>
-      fetch(`/api/admin/accounts/${a.id}`, {
-        method: "PATCH",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ resetTotp: true }),
+  const confirmReset = async () => {
+    if (!resetting) return;
+    setResetBusy(true);
+    setResetError(null);
+    const res = await fetch(`/api/admin/accounts/${resetting.account.id}`, {
+      method: "PATCH",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        ...(resetting.kind === "password" ? { password: newPassword } : { resetTotp: true }),
+        currentPassword: ownPassword,
       }),
-    );
+    });
+    setResetBusy(false);
+    if (!res.ok) {
+      const data = await res.json().catch(() => ({}));
+      setResetError(data?.error ?? "Request failed");
+      return;
+    }
+    setResetting(null);
+    await load();
   };
 
   if (loading) return <div>Loading…</div>;
@@ -316,11 +329,11 @@ export default function AdminAccountsPage() {
                     </TableCell>
                     <TableCell className="text-right">
                       <div className="flex flex-nowrap justify-end gap-1.5 whitespace-nowrap">
-                        <Button size="sm" variant="outline" onClick={() => resetPassword(a)}>
+                        <Button size="sm" variant="outline" onClick={() => openReset(a, "password")}>
                           Reset password
                         </Button>
                         {a.totpEnabled && (
-                          <Button size="sm" variant="outline" onClick={() => resetTotp(a)}>
+                          <Button size="sm" variant="outline" onClick={() => openReset(a, "totp")}>
                             Reset 2FA
                           </Button>
                         )}
@@ -379,6 +392,60 @@ export default function AdminAccountsPage() {
           {error && <p className="mt-3 text-sm text-destructive">{error}</p>}
         </CardContent>
       </Card>
+
+      <Dialog open={resetting !== null} onOpenChange={(o) => !o && setResetting(null)}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>
+              {resetting?.kind === "totp" ? "Reset 2FA" : "Reset password"} for &quot;{resetting?.account.username}&quot;
+            </DialogTitle>
+            <DialogDescription>
+              {resetting?.kind === "totp"
+                ? "They can re-enrol after their next login."
+                : "This signs the account out everywhere else."}{" "}
+              Confirm with your own current password.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-3">
+            {resetting?.kind === "password" && (
+              <div className="space-y-1.5">
+                <Label htmlFor="reset-new">New password</Label>
+                <Input
+                  id="reset-new"
+                  type="password"
+                  autoComplete="new-password"
+                  value={newPassword}
+                  onChange={(e) => setNewPassword(e.target.value)}
+                  placeholder="Min 8 characters"
+                />
+              </div>
+            )}
+            <div className="space-y-1.5">
+              <Label htmlFor="reset-own">Your current password</Label>
+              <Input
+                id="reset-own"
+                type="password"
+                autoComplete="current-password"
+                value={ownPassword}
+                onChange={(e) => setOwnPassword(e.target.value)}
+              />
+            </div>
+            {resetError && <p className="text-xs text-red-500">{resetError}</p>}
+          </div>
+          <DialogFooter>
+            <Button type="button" variant="outline" onClick={() => setResetting(null)}>
+              Cancel
+            </Button>
+            <Button
+              type="button"
+              disabled={resetBusy || !ownPassword || (resetting?.kind === "password" && newPassword.length < 8)}
+              onClick={() => void confirmReset()}
+            >
+              {resetBusy ? "Saving…" : resetting?.kind === "totp" ? "Reset 2FA" : "Reset password"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
 
       <Dialog open={deleting !== null} onOpenChange={(o) => !o && setDeleting(null)}>
         <DialogContent>

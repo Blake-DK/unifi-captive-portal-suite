@@ -8,6 +8,7 @@ name: CI
 # release-and-publish.yml where they overlap.
 
 on:
+  workflow_call: # publish-image.yml runs these checks before it publishes
   pull_request:
     branches:
       - develop
@@ -17,7 +18,7 @@ on:
       - develop
 
 concurrency:
-  group: ci-${{ github.event.pull_request.number || github.sha }}
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
   cancel-in-progress: true
 
 jobs:

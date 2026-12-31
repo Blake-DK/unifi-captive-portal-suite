@@ -1,8 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
 import { writeFile } from "fs/promises";
-import { join } from "path";
 import { requireAdmin } from "@/lib/adminGuard";
 import { audit } from "@/lib/audit";
+import { uploadName, uploadPath } from "@/lib/uploadPath";
 
 export async function POST(req: NextRequest) {
   const { session, error } = await requireAdmin(req, { settings: true });
@@ -10,20 +10,23 @@ export async function POST(req: NextRequest) {
 
   try {
     const formData = await req.formData();
-    const file = formData.get("file") as File;
+    const file = formData.get("file");
 
-    if (!file) {
+    if (!(file instanceof File)) {
       return NextResponse.json({ error: "No file uploaded" }, { status: 400 });
+    }
+
+    const fileName = uploadName(file.name);
+    const path = fileName && uploadPath(fileName);
+    if (!fileName || !path) {
+      return NextResponse.json(
+        { error: "Only PNG, JPG, GIF, WebP, SVG and ICO images can be uploaded" },
+        { status: 400 },
+      );
     }
 
     const bytes = await file.arrayBuffer();
     const buffer = Buffer.from(bytes);
-
-    // Gerar nome único para evitar colisões
-    const timestamp = Date.now();
-    const originalName = file.name.replace(/\s+/g, "_");
-    const fileName = `${timestamp}_${originalName}`;
-    const path = join(process.cwd(), "public", "uploads", fileName);
 
     await writeFile(path, buffer);
 

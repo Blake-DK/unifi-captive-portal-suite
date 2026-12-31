@@ -26,6 +26,7 @@ export {
   aggregateSummaries,
   isFakeLoadMac,
   parseWindowSeconds,
+  runFinished,
   type RunParams,
   type RunSummary,
   type ShardStatus,
@@ -94,7 +95,7 @@ export async function statusOnHost(row: LoadTestHostRow, runId: number, shard: n
     const { state, exitCode, summary } = parseStatusOutput(out);
     return { shard, hostId: row.id, state, exitCode, summary };
   } catch {
-    return { shard, hostId: row.id, state: "gone", exitCode: null, summary: null };
+    return { shard, hostId: row.id, state: "unreachable", exitCode: null, summary: null };
   }
 }
 

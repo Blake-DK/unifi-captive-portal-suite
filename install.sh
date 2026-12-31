@@ -238,7 +238,7 @@ do_setup() {
   GENERATED_ADMIN_PASSWORD=""
   if [ ! -f .env ]; then
     echo "==> No .env found — creating one from .env.example"
-    cp .env.example .env
+    (umask 077; cp .env.example .env)
     GENERATED_ADMIN_PASSWORD="$(openssl rand -hex 12)"
     sed -i "s/^POSTGRES_PASSWORD=.*/POSTGRES_PASSWORD=\"$(openssl rand -hex 24)\"/" .env
     sed -i "s/^ADMIN_SECRET=.*/ADMIN_SECRET=\"$(openssl rand -hex 32)\"/" .env
@@ -259,6 +259,7 @@ do_setup() {
     echo "==> Using existing .env — checking for keys added since it was created"
     reconcile_env .env .env.example
   fi
+  chmod 600 .env   # holds every secret; docker compose reads it as you
 
   # --- 2. reverse proxy ---
   CURRENT_STEP="choosing the reverse proxy"
@@ -481,11 +482,18 @@ do_backup() {
   goto_deploy_dir
   need_docker
   local KEEP_DAYS="${KEEP_DAYS:-14}" DISK_WARN_PCT="${DISK_WARN_PCT:-85}"
-  docker exec "$CONTAINER_DB" sh -c '
+  # Dumps hold guest data and password hashes: readable by you only. The last
+  # line of the script tightens dumps written by older versions too.
+  docker exec -e OWNER="$(id -u):$(id -g)" "$CONTAINER_DB" sh -c '
     set -o pipefail
+    umask 077
     f=/backups/portal-$(date +%F-%H%M).sql.gz
     if pg_dump -U portal portal | gzip > "$f.tmp"; then mv "$f.tmp" "$f"; echo "wrote $f";
-    else rm -f "$f.tmp"; echo "ERROR: pg_dump failed — no backup written" >&2; exit 1; fi'
+    else rm -f "$f.tmp"; echo "ERROR: pg_dump failed — no backup written" >&2; exit 1; fi
+    { find /backups -maxdepth 1 -name "*.sql.gz" -exec chown "$OWNER" {} + \
+        && find /backups -maxdepth 1 -name "*.sql.gz" -exec chmod 600 {} +; } 2>/dev/null \
+      || echo "WARNING: could not restrict the dumps to you — check who can read the backup folder" >&2' \
+    || { echo "!! Backup FAILED — old backups were kept." >&2; return 1; }
   docker exec "$CONTAINER_DB" sh -c "find /backups -name 'portal-*.sql.gz' -mtime +$KEEP_DAYS -delete"
   local used; used="$(df --output=pcent / | tr -dc '0-9')"
   [ "${used:-0}" -ge "$DISK_WARN_PCT" ] && echo "WARNING: disk at ${used}% on $(hostname) — './install.sh update' prunes images/cache."
@@ -518,10 +526,11 @@ do_restore() {
   read -rp "    Type 'restore' to proceed: " ans
   [ "$ans" = "restore" ] || { echo "aborted"; exit 1; }
   echo "==> Saving the current database first..."
-  docker exec "$CONTAINER_DB" sh -c '
+  docker exec -e OWNER="$(id -u):$(id -g)" "$CONTAINER_DB" sh -c '
     set -o pipefail
+    umask 077
     f=/backups/pre-restore-$(date +%F-%H%M%S).sql.gz
-    if pg_dump -U portal portal | gzip > "$f.tmp"; then mv "$f.tmp" "$f"; echo "    wrote $f (delete it once you are happy with the restore)";
+    if pg_dump -U portal portal | gzip > "$f.tmp"; then chown "$OWNER" "$f.tmp"; mv "$f.tmp" "$f"; echo "    wrote $f (delete it once you are happy with the restore)";
     else rm -f "$f.tmp"; exit 1; fi' \
     || { echo "!! Could not save the current database — nothing was changed."; exit 1; }
   echo "==> Restoring..."

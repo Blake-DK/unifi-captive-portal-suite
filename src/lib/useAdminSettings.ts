@@ -1,5 +1,6 @@
 "use client";
 import { useEffect, useState } from "react";
+import { changedSettings } from "./settingsDiff";
 
 export const defaultAdminSettings = {
   brandName: "",
@@ -313,7 +314,7 @@ export function useAdminSettings() {
       const res = await fetch("/api/admin/settings", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(payload),
+        body: JSON.stringify(changedSettings(savedSnapshot, payload)),
       });
       if (res.ok) setSavedSnapshot(payload);
       return res.ok;

@@ -273,7 +273,8 @@ export function buildStopScript(runId: number, shard: number): string {
 export type ShardStatus = {
   shard: number;
   hostId: number;
-  state: "running" | "done" | "error" | "gone";
+  /** "unreachable": the box could not be asked — says nothing about the test. */
+  state: "running" | "done" | "error" | "gone" | "unreachable";
   exitCode: number | null;
   summary: RunSummary | null;
 };
@@ -309,6 +310,20 @@ export function parseK6Summary(data: K6Data | null | undefined): RunSummary | nu
     failedRate: val("http_req_failed", "rate") ?? 0,
     checksRate: val("checks", "rate") ?? 1,
   };
+}
+
+/** After the planned window, how long an unreachable box may keep a run open. */
+const UNREACHABLE_GRACE_MS = 60 * 60 * 1000;
+
+/** Whether every shard has ended. A box that cannot be reached may still be
+ * running its part, so it only counts as ended long after the test was due to. */
+export function runFinished(
+  shards: Pick<ShardStatus, "state">[],
+  run: { createdAt: Date; windowSec: number },
+  now: number = Date.now(),
+): boolean {
+  const overdue = now > run.createdAt.getTime() + run.windowSec * 1000 + UNREACHABLE_GRACE_MS;
+  return shards.every((s) => s.state !== "running" && (s.state !== "unreachable" || overdue));
 }
 
 /** Combine per-shard summaries into one run-level view. */

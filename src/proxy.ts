@@ -2,6 +2,7 @@ import { NextResponse, type NextRequest } from "next/server";
 import { ADMIN_COOKIE, SETUP_ADMIN_SUB, verifyAdminSession } from "@/lib/auth";
 import { GUEST_COOKIE, verifyGuestSessionToken } from "@/lib/guestAuth";
 import { portalMode } from "@/lib/portalMode";
+import { liveAdminSession } from "@/lib/adminAccounts";
 
 const GUEST_PROTECTED_PREFIXES = ["/portal/my-devices", "/portal/my-info"];
 
@@ -72,12 +73,17 @@ async function gate(req: NextRequest): Promise<NextResponse | null> {
   if (pathname.startsWith("/admin/login")) return null;
 
   const token = req.cookies.get(ADMIN_COOKIE)?.value;
-  const session = await verifyAdminSession(token);
+  // Checked against the account on every page, like requireAdmin does for the
+  // API, so account changes apply at once.
+  const signed = await verifyAdminSession(token);
+  const session = signed && (await liveAdminSession(signed));
   if (!session) {
     const url = req.nextUrl.clone();
     url.pathname = "/admin/login";
     url.searchParams.set("next", pathname);
-    return NextResponse.redirect(url);
+    const res = NextResponse.redirect(url);
+    if (token) res.cookies.delete(ADMIN_COOKIE);
+    return res;
   }
   // First-time setup: the shared-password admin session exists only to create
   // a personal admin account — pin it to that page.

@@ -9,9 +9,12 @@ import {
   checkSetupPassword,
   createSessionToken,
   type AdminRole,
+  type AdminSession,
 } from "@/lib/auth";
 import { getCookieSecure } from "@/lib/config";
 import { audit } from "@/lib/audit";
+import { isLastPermanentAdmin } from "@/lib/adminAccounts";
+import { rateLimit } from "@/lib/rateLimit";
 
 export const runtime = "nodejs";
 
@@ -22,14 +25,36 @@ async function loadTarget(idRaw: string) {
 }
 
 /**
- * True if `target` is the only full-admin account. Demoting or deleting it
- * would reopen the shared-password recovery login — guard against doing that
- * by accident.
+ * Sensitive account changes ask for the acting admin's own password again.
+ * Null when it is right, otherwise the response to send.
  */
-async function isLastAdmin(target: { id: number; role: string }): Promise<boolean> {
-  if (target.role !== "admin") return false;
-  const admins = await prisma.adminUser.count({ where: { role: "admin" } });
-  return admins <= 1;
+async function confirmOwnPassword(
+  req: NextRequest,
+  session: AdminSession,
+  password: unknown,
+  entry: { action: string; target: string; detail?: Record<string, unknown> },
+): Promise<NextResponse | null> {
+  if (!rateLimit(`account-confirm:${session.sub}`, 10, 15 * 60 * 1000)) {
+    return NextResponse.json({ error: "Too many attempts. Try again later." }, { status: 429 });
+  }
+  const given = typeof password === "string" ? password : "";
+  const actor =
+    session.sub === SETUP_ADMIN_SUB
+      ? null
+      : await prisma.adminUser.findUnique({ where: { username: session.sub } });
+  const ok = actor
+    ? await verifyPassword(given, actor.passwordHash)
+    : session.sub === SETUP_ADMIN_SUB && (await checkSetupPassword(given));
+  if (ok) return null;
+  audit(req, {
+    actorType: "admin",
+    actor: session.sub,
+    action: entry.action,
+    target: entry.target,
+    detail: { ...entry.detail, stage: "password-confirm" },
+    outcome: "failure",
+  });
+  return NextResponse.json({ error: "Password confirmation failed" }, { status: 403 });
 }
 
 export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
@@ -92,8 +117,8 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id
     data.sessionsValidFrom = new Date();
   }
   if (["admin", "operator", "monitor"].includes(body.role)) {
-    if (body.role !== "admin" && (await isLastAdmin(target))) {
-      return NextResponse.json({ error: "Cannot demote the last admin account" }, { status: 400 });
+    if (body.role !== "admin" && (await isLastPermanentAdmin(target))) {
+      return NextResponse.json({ error: "Cannot demote the last admin account without an expiry date" }, { status: 400 });
     }
     data.role = body.role;
   }
@@ -104,6 +129,13 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id
     data.totpSecret = null;
     data.totpEnabled = false;
   }
+  if (data.passwordHash || body.resetTotp === true) {
+    const refused = await confirmOwnPassword(req, session, body.currentPassword, {
+      action: "account.update",
+      target: target.username,
+    });
+    if (refused) return refused;
+  }
   if (body.expiresAt !== undefined) {
     if (body.expiresAt === null || body.expiresAt === "") {
       data.expiresAt = null;
@@ -112,9 +144,9 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id
       if (Number.isNaN(d.getTime())) {
         return NextResponse.json({ error: "Invalid expiry date" }, { status: 400 });
       }
-      if (await isLastAdmin(target)) {
+      if (await isLastPermanentAdmin(target)) {
         return NextResponse.json(
-          { error: "Cannot put an expiry date on the last admin account" },
+          { error: "Cannot put an expiry date on the last admin account that has none" },
           { status: 400 },
         );
       }
@@ -174,8 +206,8 @@ export async function DELETE(req: NextRequest, { params }: { params: Promise<{ i
       { status: 403 },
     );
   }
-  if (await isLastAdmin(target)) {
-    return NextResponse.json({ error: "Cannot delete the last admin account" }, { status: 400 });
+  if (await isLastPermanentAdmin(target)) {
+    return NextResponse.json({ error: "Cannot delete the last admin account without an expiry date" }, { status: 400 });
   }
 
   // Deletion is the one destructive, irreversible account action: it takes a
@@ -184,31 +216,18 @@ export async function DELETE(req: NextRequest, { params }: { params: Promise<{ i
   // remove accounts.
   const body = await req.json().catch(() => ({}));
   const reason = typeof body.reason === "string" ? body.reason.trim() : "";
-  const password = typeof body.password === "string" ? body.password : "";
   if (reason.length < 3) {
     return NextResponse.json(
       { error: "A reason for the deletion is required" },
       { status: 400 },
     );
   }
-  const actor =
-    session.sub === SETUP_ADMIN_SUB
-      ? null
-      : await prisma.adminUser.findUnique({ where: { username: session.sub } });
-  const passwordOk = actor
-    ? await verifyPassword(password, actor.passwordHash)
-    : await checkSetupPassword(password);
-  if (!passwordOk) {
-    audit(req, {
-      actorType: "admin",
-      actor: session.sub,
-      action: "account.delete",
-      target: target.username,
-      detail: { reason, stage: "password-confirm" },
-      outcome: "failure",
-    });
-    return NextResponse.json({ error: "Password confirmation failed" }, { status: 403 });
-  }
+  const refused = await confirmOwnPassword(req, session, body.password, {
+    action: "account.delete",
+    target: target.username,
+    detail: { reason },
+  });
+  if (refused) return refused;
 
   await prisma.adminUser.delete({ where: { id: target.id } });
   audit(req, {

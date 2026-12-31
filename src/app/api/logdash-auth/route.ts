@@ -1,17 +1,18 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
-import {
-  ADMIN_COOKIE,
-  ADMIN_COOKIE_MAX_AGE,
-  SENTINEL_SUBS,
-  createSessionToken,
-  verifyAdminSession,
-  type AdminRole,
-} from "@/lib/auth";
+import { ADMIN_COOKIE, SENTINEL_SUBS } from "@/lib/auth";
 import { getCookieSecure } from "@/lib/config";
 import { getSettingsRow } from "@/lib/settingsRow";
 import { logdashProfileActive, portalMode } from "@/lib/portalMode";
-import { HANDOFF_PATH, safeRd, verifyHandoff } from "@/lib/logdashAuth";
+import {
+  DASH_COOKIE,
+  DASH_SESSION_TTL_MS,
+  HANDOFF_PATH,
+  mintDashSession,
+  safeRd,
+  verifyDashSession,
+  verifyHandoff,
+} from "@/lib/logdashAuth";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -21,8 +22,8 @@ export const dynamic = "force-dynamic";
  * dashboard host lands here first (traefik forwards the original headers;
  * the original host/path arrive as X-Forwarded-Host/-Uri). Three outcomes:
  *
- *  - valid admin-session cookie (FOR THE DASHBOARD HOST — set by the
- *    handoff below) → 200, traefik forwards to the dashboard.
+ *  - valid dashboard-session cookie (set by the handoff below; not an admin
+ *    session, because the dashboard itself gets to see it) → 200, traefik forwards to the dashboard.
  *  - the request is the handoff callback (/__portal_auth?token=…, minted by
  *    /api/logdash-auth/start on the admin host) → verify, set the cookie on
  *    the dashboard host, 302 to the originally requested path. ForwardAuth
@@ -54,17 +55,17 @@ export async function GET(req: NextRequest) {
     const token = new URLSearchParams(uri.split("?")[1] ?? "").get("token") ?? "";
     const claims = verifyHandoff(process.env.ADMIN_SECRET ?? "", token, ldHost);
     if (claims && (await accountStillValid(claims.sub, Date.now()))) {
-      const role: AdminRole =
-        claims.role === "operator" || claims.role === "monitor" ? claims.role : "admin";
       const res = NextResponse.redirect(
         `https://${ldHost}${pastLanding(safeRd(claims.rd, ldHost))}`,
         302,
       );
-      res.cookies.set(ADMIN_COOKIE, await createSessionToken(claims.sub, role), {
+      // This host only uses the dashboard session; clear any other cookie.
+      res.cookies.set(ADMIN_COOKIE, "", { path: "/", maxAge: 0 });
+      res.cookies.set(DASH_COOKIE, mintDashSession(process.env.ADMIN_SECRET ?? "", ldHost, claims.sub), {
         httpOnly: true,
         secure: await getCookieSecure(),
         sameSite: "lax",
-        maxAge: ADMIN_COOKIE_MAX_AGE,
+        maxAge: DASH_SESSION_TTL_MS / 1000,
         path: "/",
       });
       return res;
@@ -73,7 +74,11 @@ export async function GET(req: NextRequest) {
     return redirectToStart(ldHost, "/");
   }
 
-  const session = await verifyAdminSession(req.cookies.get(ADMIN_COOKIE)?.value);
+  const session = verifyDashSession(
+    process.env.ADMIN_SECRET ?? "",
+    req.cookies.get(DASH_COOKIE)?.value,
+    ldHost,
+  );
   if (session && !SENTINEL_SUBS.includes(session.sub) && (await accountStillValid(session.sub, session.issuedAt))) {
     // The app's root is a landing/brochure page; the analytics live at
     // /dashboard — signed-in visitors skip straight past it.

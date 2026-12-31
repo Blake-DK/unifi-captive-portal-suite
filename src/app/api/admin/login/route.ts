@@ -16,6 +16,7 @@ import { clientIp, isOverLimit, rateLimit, recordAttempt } from "@/lib/rateLimit
 import { checkAdminAccess } from "@/lib/adminHost";
 import { audit } from "@/lib/audit";
 import { getCookieSecure } from "@/lib/config";
+import { activeAdminCount } from "@/lib/adminAccounts";
 
 export const runtime = "nodejs";
 
@@ -71,9 +72,10 @@ export async function POST(req: NextRequest) {
     // Blank username + the ADMIN_PASSWORD env var works ONLY while no
     // admin-role account exists: a first-time-setup session pinned to the
     // account-creation page by the proxy. Keyed to the *admin* count so a
-    // monitor-only state stays recoverable. There is no shared login once an
+    // monitor-only state stays recoverable, and to accounts that still work so
+    // expired ones don't block recovery. There is no shared login once an
     // admin account exists.
-    const adminCount = await prisma.adminUser.count({ where: { role: "admin" } });
+    const adminCount = await activeAdminCount();
     if (adminCount > 0 || !(await checkSetupPassword(password))) {
       audit(req, {
         actorType: "admin",

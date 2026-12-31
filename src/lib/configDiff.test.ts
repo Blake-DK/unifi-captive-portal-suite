@@ -77,3 +77,27 @@ describe("diffLines", () => {
     assert.equal(d.filter((l) => l.type === "add").length, 30);
   });
 });
+
+describe("scrubSecrets beyond x_*", () => {
+  const raw = {
+    settings: [{ key: "snmp", community: "public-ish", username: "u", enabled: true }],
+    wlans: [{
+      name: "Guest",
+      private_preshared_keys_enabled: true,
+      private_preshared_keys: [{ networkconf_id: "n1", password: "per-client-key" }],
+      sae_psk: [{ id: "a", psk: "sae-key" }],
+      auth_tokens: ["t1"],
+    }],
+  };
+
+  it("hides SNMP communities, per-client Wi-Fi keys and tokens, keeps the rest", () => {
+    const text = JSON.stringify(scrubSecrets(raw));
+    for (const s of ["public-ish", "per-client-key", "sae-key", "t1"]) assert.ok(!text.includes(s), s);
+    for (const s of ['"n1"', '"username":"u"', '"private_preshared_keys_enabled":true', '"Guest"']) assert.ok(text.includes(s), s);
+  });
+
+  it("changes nothing the second time, so stored versions can be cleaned again", () => {
+    const once = scrubSecrets({ ...raw, x_key: "k" });
+    assert.deepEqual(scrubSecrets(once), once);
+  });
+});

@@ -108,6 +108,8 @@ export function summarize(targets: SnmpTargetLite[], results: SnmpProbeResult[])
   return `${reachable}/${targets.length} devices answering via SNMP`;
 }
 
+export const SNMP_CANARY_TARGET = "snmp:canary";
+
 /**
  * Daily canary (controller healthy, no outage in progress): a small sample
  * fails only if the SNMP credentials/reachability themselves are broken, so
@@ -121,7 +123,7 @@ export function evaluateCanary(sample: SnmpTargetLite[], results: SnmpProbeResul
   if (!allDown) return null;
   const firstError = results.find((r) => r.error)?.error;
   return {
-    target: "snmp:canary",
+    target: SNMP_CANARY_TARGET,
     targetName: "SNMP fallback canary",
     type: "snmp_offline",
     severity: "warning",

@@ -12,6 +12,7 @@ import {
   renderAlertEmail,
   renderWebhookPayload,
   type AlertTransition,
+  type AlertType,
   type DesiredAlert,
 } from "./alerts";
 import { evaluateRogueApAlerts, ourSsidSet } from "./rogueAps";
@@ -19,6 +20,7 @@ import { dhcpPoolUsage, evaluateDhcpAlerts } from "./dhcp";
 import { runDupIpGate } from "./dupIpMonitor";
 import { evaluateWanLinkAlerts, extractWanLinks } from "./wan";
 import {
+  SNMP_CANARY_TARGET,
   credsFromSettings,
   evaluateCanary,
   evaluateSnmpSweep,
@@ -58,16 +60,36 @@ let snmpTargetCache: Map<string, { ip: string; name: string; model: string | nul
 let lastSnmpCanaryAt = 0;
 const SNMP_CANARY_INTERVAL_MS = 24 * 60 * 60 * 1000;
 
-export async function runAlertCycle(): Promise<AlertRunStats | null> {
+// One cycle at a time: the timer, "Check now" and the controller's alarm webhook
+// can all start one, and two overlapping cycles would each open the same alert.
+let cycleInFlight: Promise<AlertRunStats | null> | null = null;
+
+export function runAlertCycle(): Promise<AlertRunStats | null> {
+  cycleInFlight ??= alertCycle().finally(() => {
+    cycleInFlight = null;
+  });
+  return cycleInFlight;
+}
+
+async function alertCycle(): Promise<AlertRunStats | null> {
   const s = await prisma.systemSettings.findUnique({ where: { id: "config" } });
   if (!s?.alertsEnabled) return null;
 
+  // Alert types whose data could not be read this cycle. Missing data is not a
+  // recovery, so their open alerts stay as they are.
+  const unknown = new Set<AlertType>();
   let devices, health, stations;
   try {
     [devices, health, stations] = await Promise.all([
       listDevices(),
-      getSiteHealth().catch(() => []),
-      listStations().catch(() => []),
+      getSiteHealth().catch(() => {
+        unknown.add("subsystem").add("wan_link");
+        return [];
+      }),
+      listStations().catch(() => {
+        unknown.add("rogue_extender").add("watched_client").add("dhcp_pool").add("duplicate_ip");
+        return [];
+      }),
     ]);
   } catch (err) {
     // Controller unreachable: don't flap every device to "resolved", the
@@ -135,6 +157,7 @@ export async function runAlertCycle(): Promise<AlertRunStats | null> {
     const [rogues, wlans] = await Promise.all([listRogueAps(), listWlans()]);
     desired.push(...evaluateRogueApAlerts(rogues, ourSsidSet(wlans.map((w) => w.name))));
   } catch (err) {
+    unknown.add("rogue_ap");
     console.error("Rogue-AP evaluation failed:", err);
   }
   // DHCP pool exhaustion (per network), best-effort.
@@ -142,6 +165,7 @@ export async function runAlertCycle(): Promise<AlertRunStats | null> {
     const networks = await listNetworks();
     desired.push(...evaluateDhcpAlerts(dhcpPoolUsage(networks, stations), DHCP_POOL_ALERT_PCT));
   } catch (err) {
+    unknown.add("dhcp_pool");
     console.error("DHCP-pool evaluation failed:", err);
   }
   // Duplicate-IP suppression gate: classify the controller's duplicate-IP
@@ -152,6 +176,7 @@ export async function runAlertCycle(): Promise<AlertRunStats | null> {
       const gate = await runDupIpGate(s, stations);
       desired.push(...gate.desired);
     } catch (err) {
+      unknown.add("duplicate_ip");
       console.error("Duplicate-IP evaluation failed:", err);
     }
   }
@@ -188,6 +213,7 @@ export async function runAlertCycle(): Promise<AlertRunStats | null> {
       });
     }
   } catch (err) {
+    unknown.add("watched_client");
     console.error("Watchlist evaluation failed:", err);
   }
 
@@ -239,7 +265,11 @@ export async function runAlertCycle(): Promise<AlertRunStats | null> {
   // outage needs them, at most once/24h, against a small sample. Fires only
   // when every sampled target is unreachable (one device being down for an
   // unrelated reason must not trip it).
-  if (s.snmpEnabled && Date.now() - lastSnmpCanaryAt > SNMP_CANARY_INTERVAL_MS) {
+  // Between runs nothing is known, so a failed canary stays open until the next.
+  const canaryDue = Date.now() - lastSnmpCanaryAt > SNMP_CANARY_INTERVAL_MS;
+  const canaryKeys = new Set<string>();
+  if (s.snmpEnabled && !canaryDue) canaryKeys.add(SNMP_CANARY_TARGET);
+  if (s.snmpEnabled && canaryDue) {
     lastSnmpCanaryAt = Date.now();
     try {
       const liteTargets: SnmpTargetLite[] = devices
@@ -252,6 +282,7 @@ export async function runAlertCycle(): Promise<AlertRunStats | null> {
         if (canary) desired.push(canary);
       }
     } catch (err) {
+      canaryKeys.add(SNMP_CANARY_TARGET);
       console.error("SNMP canary failed:", err);
     }
   }
@@ -293,6 +324,7 @@ export async function runAlertCycle(): Promise<AlertRunStats | null> {
   // Cleared alerts.
   for (const [key, a] of openByKey) {
     if (!desiredByKey.has(key)) {
+      if (unknown.has(a.type as AlertType) || canaryKeys.has(a.target)) continue;
       // "first_seen" is a one-shot event (a device appeared), not a condition
       // that recovers — mark it resolved+notified so it silently ages out
       // without sending a "recovered" notice.
@@ -382,7 +414,7 @@ async function handleControllerOutage(s: OutageSettings, err: unknown): Promise<
 
           const snmpDesired = evaluateSnmpSweep(targets, results);
           const snmpDesiredByKey = new Map(snmpDesired.map((d) => [alertKey(d), d]));
-          const snmpOpen = await prisma.alert.findMany({ where: { type: "snmp_offline", resolvedAt: null } });
+          const snmpOpen = await prisma.alert.findMany({ where: { type: "snmp_offline", resolvedAt: null, target: { not: SNMP_CANARY_TARGET } } });
           const snmpOpenByKey = new Map(snmpOpen.map((a) => [alertKey(a), a]));
           const now = new Date();
           for (const [key, d] of snmpDesiredByKey) {

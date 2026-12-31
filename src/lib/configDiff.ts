@@ -6,9 +6,15 @@
 
 export type ChangeSummary = Record<string, { added: number; removed: number; changed: number }>;
 
+/** Secrets UniFi stores WITHOUT the x_ prefix: the SNMP community, per-client
+ * Wi-Fi keys (private_preshared_keys[].password, sae_psk[].psk), tokens. */
+const SECRET_NAME = /pass(word|phrase|wd)|psk|preshared|secret|community|token|credential|private_?key|api_?key/i;
+const FINGERPRINT = /^fp:[0-9a-f]{8}$/;
+
 /**
- * UniFi marks sensitive fields with an `x_` prefix (x_passphrase,
- * x_iapp_key, …). Snapshots replace their values with a short fingerprint:
+ * UniFi marks most sensitive fields with an `x_` prefix (x_passphrase,
+ * x_iapp_key, …); SECRET_NAME covers the rest. Scrubbing a scrubbed bundle
+ * changes nothing, so stored snapshots can be cleaned again. Snapshots replace their values with a short fingerprint:
  * a changed secret still shows as a change, but no secret is ever stored.
  * The fingerprint is FNV-1a (not crypto — this hides content in the
  * snapshot store, it is not a password hash).
@@ -22,13 +28,19 @@ export function scrubSecrets<T>(v: T): T {
     }
     return `fp:${h.toString(16).padStart(8, "0")}`;
   };
+  const hide = (val: unknown): unknown =>
+    typeof val === "string" && FINGERPRINT.test(val) ? val : fingerprint(JSON.stringify(val));
   const walk = (x: unknown): unknown => {
     if (Array.isArray(x)) return x.map(walk);
     if (x !== null && typeof x === "object") {
       return Object.fromEntries(
-        Object.entries(x as Record<string, unknown>).map(([k, val]) =>
-          k.startsWith("x_") ? [k, fingerprint(JSON.stringify(val))] : [k, walk(val)],
-        ),
+        Object.entries(x as Record<string, unknown>).map(([k, val]) => {
+          if (k.startsWith("x_")) return [k, hide(val)];
+          if (!SECRET_NAME.test(k)) return [k, walk(val)];
+          if (typeof val === "string") return [k, val ? hide(val) : val];
+          if (Array.isArray(val)) return [k, val.map((v) => (typeof v === "string" ? hide(v) : walk(v)))];
+          return [k, walk(val)]; // flags like private_preshared_keys_enabled
+        }),
       );
     }
     return x;
