@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { requireGuestPhone } from "@/lib/guestAuth";
 import { getProfileForPhone, updateProfileForPhone } from "@/lib/guestProfile";
 import { guestProfileUpdateSchema } from "@/lib/validators";
+import { getMailSettings, isEmailVerificationActive } from "@/lib/mailer";
 import { audit } from "@/lib/audit";
 
 export const runtime = "nodejs";
@@ -24,6 +25,15 @@ export async function PATCH(req: NextRequest) {
   const parsed = guestProfileUpdateSchema.safeParse(body);
   if (!parsed.success) {
     return NextResponse.json({ error: parsed.error.issues[0]?.message ?? "Invalid input" }, { status: 400 });
+  }
+
+  // With verification on, an address can be changed but not removed here.
+  if (
+    !parsed.data.email &&
+    (await getProfileForPhone(phone))?.email &&
+    isEmailVerificationActive(await getMailSettings())
+  ) {
+    return NextResponse.json({ error: "An email address is required" }, { status: 400 });
   }
 
   await updateProfileForPhone(phone, {

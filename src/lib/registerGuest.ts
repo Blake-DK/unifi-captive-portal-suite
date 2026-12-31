@@ -11,6 +11,7 @@ import { eventOverride, getActiveEvent } from "./events";
 import { getMailSettings, isEmailVerificationActive, sendVerificationEmail } from "./mailer";
 import { getSystemSettings } from "./settings";
 import { getSettingsRow } from "./settingsRow";
+import { rateLimit } from "./rateLimit";
 import { deviceIsAtIp, NAME_MISMATCH_MESSAGE, DEVICE_HELD_MESSAGE, heldByAnotherGuest, phoneHasOtherName } from "./guestIdentity";
 import type { GuestRegistration } from "@prisma/client";
 
@@ -112,6 +113,7 @@ export async function registerGuest(
   const verifyActive = isEmailVerificationActive(mail) && !voucher && !sponsored;
   const email = data.email?.trim().toLowerCase() || null;
   let verifyPending = false;
+  let sendVerifyMail = false;
   let minutes = sponsored ? opts.minutesOverride! : voucher ? voucher.durationMin : plan.durationMin;
   let emailVerifiedAt: Date | null = voucher || sponsored ? new Date() : null;
 
@@ -135,6 +137,13 @@ export async function registerGuest(
     } else {
       verifyPending = true;
       minutes = priorSameEmail ? mail.emailVerifyGraceMin : mail.emailVerifyInitialMin;
+      // Mail limits: per sender (generous: guests can share an address
+      // behind NAT) and per recipient — past that the
+      // guest is still registered and the links already sent keep working.
+      if (!rateLimit(`verify-mail-from:${ctx.ipAddress ?? "unknown"}`, 30, 15 * 60 * 1000)) {
+        throw new RegistrationError("Too many registrations from here. Try again later.", 429);
+      }
+      sendVerifyMail = rateLimit(`verify-mail-to:${email}`, 3, 60 * 60 * 1000);
     }
   }
 
@@ -245,12 +254,25 @@ export async function registerGuest(
       note: guestClientNote(data.firstName, data.lastName, phone),
     });
   } catch (err) {
-    await prisma.guestRegistration.delete({ where: { id: created.id } }).catch(() => {});
+    // Undo both writes: a voucher use that gave no access must not be spent.
+    await prisma
+      .$transaction([
+        prisma.guestRegistration.delete({ where: { id: created.id } }),
+        ...(voucher
+          ? [
+              prisma.voucher.updateMany({
+                where: { id: voucher.id, usedCount: { gt: 0 } },
+                data: { usedCount: { decrement: 1 } },
+              }),
+            ]
+          : []),
+      ])
+      .catch((e) => console.error("Could not undo a failed registration:", e));
     const message = err instanceof Error ? err.message : "Unknown error";
     throw new RegistrationError(`Could not grant access: ${message}`, 502);
   }
 
-  if (verifyActive && verifyPending && email) {
+  if (sendVerifyMail && email && mail) {
     const base = mail.guestBaseUrl || mail.portalBaseUrl || ctx.origin;
     const token = await createEmailVerifyToken(phone, email);
     sendVerificationEmail(mail, {
