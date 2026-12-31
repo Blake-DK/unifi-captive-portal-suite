@@ -35,7 +35,9 @@ brings them to the newest image. See README "Backups & health" →
 
 - **RPO (max data loss): ≤ 24 h.** `install.sh backup` runs nightly (`pg_dump`, gzip,
   atomic `.tmp`-then-rename, 14-day rotation). To tighten RPO, run the cron
-  more often and/or point `BACKUP_PATH` at a second disk/NAS.
+  more often and/or point `BACKUP_PATH` at a second disk/NAS. Dumps are readable
+  only by the user who runs the script (mode 600). If a dump fails, the command
+  exits non-zero and old dumps are kept.
 - **RTO (time to restore): ~minutes.** Recovery is `install.sh restore` (resets schema,
   applies the dump with `ON_ERROR_STOP`) then `docker compose up -d`. Migrations
   run on container boot.
