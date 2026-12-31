@@ -2,10 +2,12 @@ import { Agent, fetch as undiciFetch, type Response as UndiciResponse } from "un
 import { getPortalConfig, type PortalConfig, type UniFiAccount } from "./config";
 import { physicalMacForm } from "./mac";
 import { Semaphore } from "./semaphore";
+import { afterRejection } from "./unifiRelogin";
 
 type UniFiSession = {
   cookieHeader: string;
   csrfToken?: string;
+  createdAt: number;
   expiresAt: number;
   // UniFi OS "Network Application" controllers proxy the classic site-manager
   // API (/api/s/{site}/...) under /proxy/network; standalone controllers don't.
@@ -307,7 +309,7 @@ async function loginWithAccount(cfg: PortalConfig, acct: UniFiAccount): Promise<
     res.headers.get("x-updated-csrf-token") ??
     undefined;
 
-  cachedSession = { cookieHeader, csrfToken, expiresAt: Date.now() + SESSION_TTL_MS, usesProxy };
+  cachedSession = { cookieHeader, csrfToken, createdAt: Date.now(), expiresAt: Date.now() + SESSION_TTL_MS, usesProxy };
   return cachedSession;
 }
 
@@ -410,13 +412,18 @@ async function unifiRequest<T = unknown>(
     });
   };
 
-  let { session, cfg } = await ensureSession();
+  const ready = await ensureSession();
+  const cfg = ready.cfg;
+  let session = ready.session;
   let res = await doFetch(session, cfg);
 
   if (res.status === 401 || res.status === 403) {
-    cachedSession = null;
-    const fresh = await loginOnce(cfg);
-    res = await doFetch(fresh, cfg);
+    const next = afterRejection(res.status, session, cachedSession);
+    if (next !== "give-up") {
+      if (next === "login") cachedSession = null;
+      session = next === "reuse" && cachedSession ? cachedSession : await loginOnce(cfg);
+      res = await doFetch(session, cfg);
+    }
   }
 
   if (!res.ok) {
@@ -425,7 +432,7 @@ async function unifiRequest<T = unknown>(
   }
 
   const newCsrf = res.headers.get("x-updated-csrf-token");
-  if (newCsrf && cachedSession) cachedSession.csrfToken = newCsrf;
+  if (newCsrf) session.csrfToken = newCsrf;
 
   if (res.status === 204) return undefined as T;
   return (await res.json()) as T;
@@ -931,6 +938,7 @@ export type UniFiFirewallRule = {
   src_address?: string;
   dst_address?: string;
   dst_port?: string;
+  state_new?: boolean;
 };
 
 /** User-defined classic firewall rules (zone-based controllers reject this endpoint). */
@@ -1013,6 +1021,7 @@ export type UniFiFirewallPolicy = {
   action?: string;
   enabled?: boolean;
   protocol?: string;
+  connection_state_type?: string;
   /** Full endpoint objects, kept loose — used as ground-truth schema samples in apply diagnostics. */
   source?: Record<string, unknown>;
   destination?: Record<string, unknown>;

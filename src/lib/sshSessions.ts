@@ -25,6 +25,8 @@ export type SshSession = {
 
 const sessions = new Map<string, SshSession>();
 const IDLE_MS = 5 * 60_000;
+/** Undelivered output kept per session; the oldest is dropped beyond it. */
+const MAX_BUFFERED_CHARS = 1_000_000;
 
 setInterval(() => {
   const now = Date.now();
@@ -47,9 +49,17 @@ export function createSession(owner: string, deviceName: string, conn: Client, s
     closed: false,
     bytesWritten: 0,
   };
+  // Output does not count as activity: only the browser's polls and keystrokes
+  // do (getSession), or a chatty command would keep an abandoned shell open.
+  let buffered = 0;
   const push = (d: Buffer) => {
-    session.buffer.push(d.toString());
-    session.lastActive = Date.now();
+    const text = d.toString();
+    if (session.buffer.length === 0) buffered = 0;
+    session.buffer.push(text);
+    buffered += text.length;
+    while (buffered > MAX_BUFFERED_CHARS && session.buffer.length > 1) {
+      buffered -= session.buffer.shift()!.length;
+    }
     session.notify?.();
   };
   stream.on("data", push);

@@ -10,6 +10,7 @@ import {
   parseK6Summary,
   parseStatusOutput,
   parseWindowSeconds,
+  runFinished,
   sq,
   type RunParams,
 } from "./loadTestCore.ts"; // explicit extension for Node's type-stripping runner
@@ -154,5 +155,15 @@ describe("parseStatusOutput", () => {
     const r = parseStatusOutput(out);
     assert.equal(r.state, "done");
     assert.equal(r.summary?.reqs, 200);
+  });
+});
+
+describe("runFinished", () => {
+  const run = { createdAt: new Date(0), windowSec: 600 };
+  it("an unreachable box keeps the run open until long after it was due", () => {
+    assert.equal(runFinished([{ state: "done" }, { state: "unreachable" }], run, 700_000), false);
+    assert.equal(runFinished([{ state: "done" }, { state: "unreachable" }], run, 10_000_000), true);
+    assert.equal(runFinished([{ state: "done" }, { state: "gone" }], run, 700_000), true);
+    assert.equal(runFinished([{ state: "running" }], run, 10_000_000), false);
   });
 });
