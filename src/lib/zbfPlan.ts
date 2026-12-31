@@ -609,8 +609,11 @@ export function policyPayload(p: PlannedPolicy, index: number, name: string): Re
     action: p.action,
     predefined: false,
     protocol: p.protocol,
-    connection_state_type: "ALL",
-    connection_states: [],
+    // A BLOCK stops new connections only. Matching every state would also drop
+    // the replies to connections opened from the other side (an admin on the
+    // LAN reaching a guest device).
+    connection_state_type: p.action === "BLOCK" ? "CUSTOM" : "ALL",
+    connection_states: p.action === "BLOCK" ? ["NEW", "INVALID"] : [],
     ip_version: "IPV4",
     index,
     logging: false,

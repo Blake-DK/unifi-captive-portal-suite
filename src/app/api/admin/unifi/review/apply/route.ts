@@ -66,9 +66,11 @@ function classicPayload(r: FirewallRule, ruleIndex: number, name: string, port?:
     dst_firewallgroup_ids: [],
     protocol_match_excepted: false,
     logging: false,
+    // Drops stop new connections only — not the replies to connections opened
+    // from the other side. No flag set = every state.
     state_established: false,
-    state_invalid: false,
-    state_new: false,
+    state_invalid: r.action === "drop",
+    state_new: r.action === "drop",
     state_related: false,
     ipsec: "",
   };
@@ -202,6 +204,23 @@ export async function POST(req: NextRequest) {
       }
       assessment.blocked = true;
       assessment.warnings.unshift(message);
+    }
+
+    // Applies skip rules that already exist, so blocks written before they were
+    // limited to new connections stay as they are until deleted.
+    const plannedNames = new Set(
+      zbfPlan
+        ? zbfPlan.policies.filter((p) => p.action === "BLOCK").map((p) => ruleName(p.name, p.destination.port))
+        : classicPlan!.rules.filter((r) => r.action === "drop").map((r) => ruleName(r.description)),
+    );
+    const allStates = [
+      ...existingPolicies.filter((p) => p.connection_state_type === "ALL"),
+      ...existingRules.filter((r) => !r.state_new),
+    ].filter((r) => plannedNames.has(r.name ?? ""));
+    if (allStates.length > 0) {
+      assessment.warnings.push(
+        `${allStates.length} block(s) from an earlier version also drop replies to connections started from your LAN. Delete them under the current policies on this page and apply again to replace them.`,
+      );
     }
 
     if (!confirm) {

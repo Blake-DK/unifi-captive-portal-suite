@@ -40,6 +40,11 @@ export type LiveZbfPolicy = {
   action?: string;
   protocol?: string;
   predefined?: boolean;
+  connection_state_type?: string;
+  connection_states?: string[];
+  ip_version?: string;
+  schedule?: { mode?: string };
+  match_opposite_protocol?: boolean;
   source?: Record<string, unknown>;
   destination?: Record<string, unknown>;
 };
@@ -56,6 +61,13 @@ export type LiveClassicRule = {
   src_address?: string;
   dst_address?: string;
   dst_port?: string;
+  src_port?: string;
+  src_firewallgroup_ids?: string[];
+  dst_firewallgroup_ids?: string[];
+  state_new?: boolean;
+  state_established?: boolean;
+  state_related?: boolean;
+  state_invalid?: boolean;
 };
 
 function isValidIp(ip: string): boolean {
@@ -85,6 +97,13 @@ function overlaps(a: { lo: number; hi: number } | null, b: { lo: number; hi: num
   return !!a && !!b && a.lo <= b.hi && b.lo <= a.hi;
 }
 
+/** Does an address or range include the whole network, not just part of it? */
+function containsNet(addr: string, net: PlanNetwork): boolean {
+  const outer = rangeOf(addr);
+  const inner = net.subnet ? rangeOf(net.subnet) : null;
+  return !!outer && !!inner && outer.lo <= inner.lo && inner.hi <= outer.hi;
+}
+
 // --- zone-based evaluation ---------------------------------------------------
 
 /** Does a live policy endpoint cover the given network? */
@@ -111,19 +130,50 @@ function zbfEndpointCovers(
   return false;
 }
 
-/** Is a live ALLOW narrow (specific port and/or single-IP destination)? */
-function zbfAllowIsNarrow(p: LiveZbfPolicy): boolean {
-  const dst = p.destination ?? {};
-  const portSpecific = dst.port_matching_type === "SPECIFIC" || typeof dst.port === "string";
-  const singleIp = dst.matching_target === "IP";
-  return portSpecific || singleIp;
+const portLimited = (ep: Record<string, unknown>): boolean =>
+  (typeof ep.port_matching_type === "string" && ep.port_matching_type !== "ANY") ||
+  (typeof ep.port === "string" && ep.port !== "");
+
+/** Does the endpoint match ALL of the network's traffic, not just some hosts or ports? */
+function zbfEndpointIsWhole(ep: Record<string, unknown> | undefined, net: PlanNetwork): boolean {
+  if (!ep || portLimited(ep)) return false;
+  if (Object.keys(ep).some((k) => k.startsWith("match_opposite_") && ep[k] === true)) return false;
+  if (ep.matching_target !== "IP") return true;
+  return Array.isArray(ep.ips) && ep.ips.some((ip) => typeof ip === "string" && containsNet(ip, net));
 }
 
+/** Is a live ALLOW narrow (specific port, ping only, or only some hosts of the destination)? */
+function zbfAllowIsNarrow(p: LiveZbfPolicy, to: PlanNetwork): boolean {
+  const dst = p.destination ?? {};
+  const someHosts = dst.matching_target === "IP" && !zbfEndpointIsWhole({ ...dst, port_matching_type: "ANY", port: "" }, to);
+  return portLimited(dst) || someHosts || /^icmp/i.test(p.protocol ?? "");
+}
+
+/** Does a live BLOCK stop everything from → to? One that only covers a port, a
+ * host, a protocol or a time of day leaves the rest to the policies below it. */
+function zbfBlockIsWhole(p: LiveZbfPolicy, from: PlanNetwork, to: PlanNetwork): boolean {
+  return (
+    (p.protocol ?? "all").toLowerCase() === "all" &&
+    p.match_opposite_protocol !== true &&
+    (p.schedule?.mode ?? "ALWAYS") === "ALWAYS" &&
+    p.ip_version !== "IPV6" &&
+    zbfEndpointIsWhole(p.source, from) &&
+    zbfEndpointIsWhole(p.destination, to)
+  );
+}
+
+/** Policies for replies or invalid packets only say nothing about who may connect. */
+function zbfMatchesNew(p: LiveZbfPolicy): boolean {
+  const type = (p.connection_state_type ?? "ALL").toUpperCase();
+  return type === "ALL" || (type === "CUSTOM" && (p.connection_states ?? []).includes("NEW"));
+}
+
+/** `narrow` names a port/host-restricted allow that applies above the verdict. */
 type FlowVerdict =
-  | { kind: "blocked"; evidence: string; predefined?: boolean }
-  | { kind: "allowed-broad"; evidence: string; predefined?: boolean }
-  | { kind: "allowed-narrow"; evidence: string; predefined?: boolean }
-  | { kind: "default" };
+  | { kind: "blocked"; evidence: string; predefined?: boolean; narrow?: undefined }
+  | { kind: "allowed-broad"; evidence: string; predefined?: boolean; narrow?: string }
+  | { kind: "allowed-narrow"; evidence: string; predefined?: boolean; narrow?: string }
+  | { kind: "default"; narrow?: string };
 
 /** The engine's evaluation order: CUSTOM policies (by index) first, then the
  * predefined zone-matrix defaults — a zone default never outranks a custom
@@ -139,27 +189,33 @@ export function orderZbfPolicies(policies: LiveZbfPolicy[]): LiveZbfPolicy[] {
     });
 }
 
-/** First-match walk of the live policies for the flow from → to. */
+/** First-match walk of the live policies for the flow from → to. A policy that
+ * matches only part of the flow does not settle it, so the walk goes on until
+ * one matches all of it. */
 function zbfFlowVerdict(
   policies: LiveZbfPolicy[],
   from: PlanNetwork,
   to: PlanNetwork,
   zoneOfNet: (id: string) => ZbfZone | undefined,
 ): FlowVerdict {
+  let narrow: string | undefined;
   for (const p of orderZbfPolicies(policies)) {
+    if (!zbfMatchesNew(p)) continue;
     if (!zbfEndpointCovers(p.source, from, zoneOfNet) || !zbfEndpointCovers(p.destination, to, zoneOfNet)) {
       continue;
     }
     const name = p.name ?? "(unnamed policy)";
     const predefined = p.predefined === true;
     if ((p.action ?? "").toUpperCase() === "BLOCK" || (p.action ?? "").toUpperCase() === "REJECT") {
-      return { kind: "blocked", evidence: name, predefined };
+      if (!zbfBlockIsWhole(p, from, to)) continue;
+      return narrow
+        ? { kind: "allowed-narrow", evidence: narrow }
+        : { kind: "blocked", evidence: name, predefined };
     }
-    return zbfAllowIsNarrow(p)
-      ? { kind: "allowed-narrow", evidence: name, predefined }
-      : { kind: "allowed-broad", evidence: name, predefined };
+    if (!zbfAllowIsNarrow(p, to)) return { kind: "allowed-broad", evidence: name, predefined, narrow };
+    narrow ??= name;
   }
-  return { kind: "default" };
+  return { kind: "default", narrow };
 }
 
 // --- classic evaluation ------------------------------------------------------
@@ -171,23 +227,55 @@ function classicCovers(addr: string | undefined, net: PlanNetwork): boolean {
   return overlaps(rangeOf(addr), rangeOf(net.subnet));
 }
 
+/** Does a classic drop stop everything from → to (see zbfBlockIsWhole)? */
+function classicDropIsWhole(r: LiveClassicRule, from: PlanNetwork, to: PlanNetwork): boolean {
+  const whole = (addr: string | undefined, net: PlanNetwork) =>
+    !addr || addr === "0.0.0.0/0" || addr.toLowerCase() === "any" || containsNet(addr, net);
+  return (
+    (r.protocol ?? "all").toLowerCase() === "all" &&
+    !r.dst_port &&
+    !r.src_port &&
+    !r.src_firewallgroup_ids?.length &&
+    !r.dst_firewallgroup_ids?.length &&
+    whole(r.src_address, from) &&
+    whole(r.dst_address, to)
+  );
+}
+
 function classicFlowVerdict(rules: LiveClassicRule[], from: PlanNetwork, to: PlanNetwork): FlowVerdict {
+  // Traffic passes the source side's IN ruleset, then the destination side's
+  // OUT ruleset; a drop in either one stops it.
+  const chain = (name: string) =>
+    classicChainVerdict(rules.filter((r) => !r.ruleset || r.ruleset === name), from, to);
+  const inbound = chain(from.isGuest ? "GUEST_IN" : "LAN_IN");
+  if (inbound.kind === "blocked") return inbound;
+  const outbound = chain(to.isGuest ? "GUEST_OUT" : "LAN_OUT");
+  return outbound.kind === "blocked" ? outbound : inbound;
+}
+
+function classicChainVerdict(rules: LiveClassicRule[], from: PlanNetwork, to: PlanNetwork): FlowVerdict {
   // Classic rulesets interleave with UniFi's built-in chains in ways the API
-  // doesn't expose, so this is overlap-based rather than a strict first-match
-  // walk: an explicit drop counts as blocked unless an accept for the same
-  // flow sits at a LOWER index in the same ruleset.
+  // doesn't expose, so an explicit drop counts as blocked unless an accept for
+  // the same flow sits at a LOWER index in the same ruleset.
+  const anyState = (r: LiveClassicRule) =>
+    r.state_new === true || !(r.state_established || r.state_related || r.state_invalid);
   const relevant = rules
+    .filter(anyState)
     .filter((r) => r.enabled !== false && classicCovers(r.src_address, from) && classicCovers(r.dst_address, to))
     .sort((a, b) => Number(a.rule_index ?? 0) - Number(b.rule_index ?? 0));
-  const first = relevant[0];
-  if (!first) return { kind: "default" };
-  const name = first.name ?? "(unnamed rule)";
-  if ((first.action ?? "").toLowerCase() === "drop" || (first.action ?? "").toLowerCase() === "reject") {
-    return { kind: "blocked", evidence: name };
+  let narrow: string | undefined;
+  for (const r of relevant) {
+    const name = r.name ?? "(unnamed rule)";
+    if (["drop", "reject"].includes((r.action ?? "").toLowerCase())) {
+      if (!classicDropIsWhole(r, from, to)) continue;
+      return narrow ? { kind: "allowed-narrow", evidence: narrow } : { kind: "blocked", evidence: name };
+    }
+    // An address group stands for a list this check cannot see.
+    const limited = r.dst_port || r.dst_firewallgroup_ids?.length || /^icmp/i.test(r.protocol ?? "");
+    if (!limited) return { kind: "allowed-broad", evidence: name, narrow };
+    narrow ??= name;
   }
-  return first.dst_port
-    ? { kind: "allowed-narrow", evidence: name }
-    : { kind: "allowed-broad", evidence: name };
+  return { kind: "default", narrow };
 }
 
 // --- the check ---------------------------------------------------------------
@@ -270,7 +358,8 @@ export function checkPciSegmentation(input: PciCheckInput): PciCheckRow[] {
     const inbound = others.map((o) => ({ net: o, v: flowVerdict(o, pci) }));
     const inBroadDefault = inbound.filter((x) => x.v.kind === "allowed-broad" && x.v.predefined);
     const inBroad = inbound.filter((x) => x.v.kind === "allowed-broad" && !x.v.predefined);
-    const inNarrow = inbound.filter((x) => x.v.kind === "allowed-narrow");
+    const narrowName = (v: FlowVerdict) => (v.kind === "allowed-narrow" ? v.evidence : v.narrow);
+    const inNarrow = inbound.filter((x) => narrowName(x.v) !== undefined);
     const inDefault = inbound.filter((x) => x.v.kind === "default");
     const inBlocked = inbound.filter((x) => x.v.kind === "blocked");
     if (inBroadDefault.length > 0) {
@@ -303,7 +392,7 @@ export function checkPciSegmentation(input: PciCheckInput): PciCheckRow[] {
         severity: "info",
         title: `Port/host-restricted allows into "${pci.name}" from ${inNarrow.map((x) => x.net.name).join(", ")}`,
         detail: "Enumerated exceptions are how PCI expects necessary services to be allowed — verify each is documented and still needed.",
-        evidence: (inNarrow[0].v as { evidence: string }).evidence,
+        evidence: narrowName(inNarrow[0].v),
       });
     }
     if (inDefault.length > 0) {
@@ -312,7 +401,7 @@ export function checkPciSegmentation(input: PciCheckInput): PciCheckRow[] {
         networkId: pci.id,
         networkName: pci.name,
         severity: "warn",
-        title: `No explicit policy from ${inDefault.map((x) => x.net.name).join(", ")} into "${pci.name}"`,
+        title: `No policy decides all traffic from ${inDefault.map((x) => x.net.name).join(", ")} into "${pci.name}"`,
         detail: zones
           ? "These flows fall through to the zone matrix's default action, which this check cannot read. Add explicit BLOCK policies so isolation is deliberate and auditable."
           : "No rule covers these flows — they fall through to the default policy. Add explicit drops so isolation is deliberate and auditable.",
@@ -365,7 +454,7 @@ export function checkPciSegmentation(input: PciCheckInput): PciCheckRow[] {
         networkId: pci.id,
         networkName: pci.name,
         severity: "warn",
-        title: `No explicit egress policy from "${pci.name}" to ${outDefault.map((x) => x.net.name).join(", ")}`,
+        title: `No policy decides all egress from "${pci.name}" to ${outDefault.map((x) => x.net.name).join(", ")}`,
         detail: "Egress falls through to the default action. Make it explicit — allow the needed services, block the rest.",
       });
     }

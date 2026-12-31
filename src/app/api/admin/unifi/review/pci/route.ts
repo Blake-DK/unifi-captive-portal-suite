@@ -111,9 +111,11 @@ function classicPayload(r: FirewallRule, ruleIndex: number, name: string) {
     dst_firewallgroup_ids: [],
     protocol_match_excepted: false,
     logging: false,
+    // Drops stop new connections only — not the replies to connections opened
+    // from the other side. No flag set = every state.
     state_established: false,
-    state_invalid: false,
-    state_new: false,
+    state_invalid: r.action === "drop",
+    state_new: r.action === "drop",
     state_related: false,
     ipsec: "",
   };
