@@ -14,7 +14,7 @@ export const dynamic = "force-dynamic";
  * arbitrary address.
  */
 export async function POST(req: NextRequest, ctx: { params: Promise<{ mac: string }> }) {
-  const { session, error } = await requireAdmin(req, { write: true });
+  const { session, error } = await requireAdmin(req, { settings: true });
   if (error) return error;
 
   const { mac: rawMac } = await ctx.params;

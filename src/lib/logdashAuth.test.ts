@@ -1,6 +1,6 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { HANDOFF_TTL_MS, mintHandoff, safeRd, verifyHandoff } from "./logdashAuth.ts"; // explicit extension for Node's type-stripping runner
+import { DASH_SESSION_TTL_MS, HANDOFF_TTL_MS, mintDashSession, mintHandoff, safeRd, verifyDashSession, verifyHandoff } from "./logdashAuth.ts"; // explicit extension for Node's type-stripping runner
 
 const SECRET = "test-secret";
 const HOST = "logs.example.com";
@@ -42,5 +42,22 @@ describe("safeRd", () => {
     assert.equal(safeRd("javascript:alert(1)", HOST), "/");
     assert.equal(safeRd("", HOST), "/");
     assert.equal(safeRd(null, HOST), "/");
+  });
+});
+
+describe("dashboard session", () => {
+  const t = mintDashSession(SECRET, HOST, "alex", 1_000_000);
+
+  it("round-trips on its own host inside the TTL", () => {
+    assert.deepEqual(verifyDashSession(SECRET, t, HOST, 1_000_001), { sub: "alex", issuedAt: 1_000_000 });
+    assert.equal(verifyDashSession(SECRET, t, HOST, 1_000_001 + DASH_SESSION_TTL_MS), null);
+    assert.equal(verifyDashSession(SECRET, t, "admin.example.com", 1_000_001), null);
+  });
+
+  it("is not interchangeable with a handoff or an admin session", () => {
+    assert.equal(verifyHandoff(SECRET, t, HOST, 1_000_001), null);
+    assert.equal(verifyDashSession(SECRET, mintHandoff(SECRET, HOST, CLAIMS, 1_000_000), HOST, 1_000_001), null);
+    assert.notEqual(t.split(".").length, 5); // the admin token's shape
+    for (const bad of [undefined, "", "a.b", `${t}x`, `${t}.x`]) assert.equal(verifyDashSession(SECRET, bad, HOST, 1_000_001), null);
   });
 });

@@ -4,6 +4,7 @@ import { audit } from "./audit";
 import { prisma } from "./prisma";
 import { checkAdminAccess } from "./adminHost";
 import { portalMode } from "./portalMode";
+import { activeAdminCount } from "./adminAccounts";
 
 /**
  * Auth + permission gate for admin API routes.
@@ -81,8 +82,7 @@ export async function requireAdmin(
     if (opts.traffic) {
       return denied("Traffic data needs a personal account with the grant");
     }
-    const admins = await prisma.adminUser.count({ where: { role: "admin" } });
-    if (admins > 0) {
+    if ((await activeAdminCount()) > 0) {
       return denied("Setup is finished — sign in with your admin account");
     }
     return { session };

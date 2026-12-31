@@ -182,7 +182,7 @@ GitHub Actions workflows (all use the workflow's `GITHUB_TOKEN`; no secrets):
 
 - **`ci.yml`** — typecheck, unit tests (`src/lib/*.test.ts`), fresh-DB migration
   check, on pushes/PRs to `develop`/`main`.
-- **`publish-image.yml`** — push to `main` → builds + pushes `:latest` (+ `:sha`).
+- **`publish-image.yml`** — push to `main` → runs `ci.yml` and the browser tests, then pushes `:latest` (+ `:sha`).
 - **`develop-build.yml`** — push to `develop` → `:develop` (+ `:sha`).
 - **`nightly-build.yml`** — push to `nightly` → `:nightly` (no tests, no `:sha`).
 
@@ -306,7 +306,7 @@ fallback for those anymore; a blank GUI field just means "not configured yet."
 |---|---|---|---|
 | `DATABASE_URL` | Yes | Postgres connection string | `postgresql://portal:pw@db:5432/portal` |
 | `POSTGRES_PASSWORD` | Yes (Docker) | Password for the `db` container's Postgres user; also used to build `DATABASE_URL` in `docker-compose.yml` | *(generate with `openssl rand -hex 24`)* |
-| `ADMIN_PASSWORD` | Yes | **First-time-setup / recovery password only** - not a shared login. Works with a blank username solely while no admin-role account exists (see [Admin accounts & roles](#admin-accounts--roles)) | `StrongPassword@2026` |
+| `ADMIN_PASSWORD` | Yes | **First-time-setup / recovery password only** - not a shared login. Works with a blank username solely while no working (unexpired) admin-role account exists (see [Admin accounts & roles](#admin-accounts--roles)) | `StrongPassword@2026` |
 | `ADMIN_SECRET` | Yes | Master secret: signs admin session cookies **and** derives the key that encrypts secrets at rest (UniFi/SMTP/Cloudflare/SSH secrets, TOTP secrets). Keep it stable and backed up, changing it invalidates sessions and makes stored secrets unreadable (re-enter them). | *(see below)* |
 | `GUEST_SESSION_SECRET` | No | Signs guest session/magic-link/email-verify tokens. Blank = derived from `ADMIN_SECRET` (fine for most deployments). Only set if you want guest sessions fully isolated from the admin secret, changing it invalidates all live guest sessions/magic links/email-verify links. | *(see below)* |
 | `BACKUP_PATH` | No | Second location for DB backups, mounted to `/backups` in the `db` container; default `./backups` | `/mnt/nas/portal-backups` |
@@ -349,7 +349,7 @@ Administration is **accounts-only** - there is no shared admin password. Access 
 Enforcement notes:
 
 - Every privileged API request re-checks the account in the **database** (existence, current role, traffic grant) - demoting, deleting, or revoking an account takes effect immediately, not at session expiry.
-- Sessions are HMAC-signed cookies with a 12 h TTL. Roles are also carried in the token for page rendering, but the APIs are the enforcement boundary.
+- Sessions are HMAC-signed cookies with a 12 h TTL. Every page and API request also checks the account in the database, so deleting, demoting or expiring an admin takes effect at once.
 - Secrets (e.g. the UniFi controller password) are never returned to the browser; a blank field on save means "keep the current value".
 
 ### First-time setup
@@ -360,7 +360,7 @@ Enforcement notes:
 
 ### Recovery
 
-If the last admin-role account is ever lost, the blank-username + `ADMIN_PASSWORD` setup login re-opens automatically (it is keyed to the count of admin-role accounts). Remove `ADMIN_PASSWORD` from `.env` to disable this path entirely.
+If the last admin-role account is ever lost, the blank-username + `ADMIN_PASSWORD` setup login re-opens automatically (it counts only admin-role accounts that have not expired). Remove `ADMIN_PASSWORD` from `.env` to disable this path entirely.
 
 ### Two-factor authentication (TOTP)
 
